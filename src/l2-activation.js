@@ -72,7 +72,7 @@ const appendL2Instruction = ({ root, relativePath, instruction }) => {
     path.isAbsolute(relativePath) ||
     relativePath.includes('\\') ||
     relativePath.split('/').some(part => !part || part === '.' || part === '..') ||
-    !relativePath.endsWith('.md') ||
+    !/^skills\/[a-z0-9][a-z0-9-]{0,63}\/SKILL\.md$/.test(relativePath) ||
     typeof instruction !== 'string' ||
     !instruction.trim() ||
     instruction.length > MAX_INSTRUCTION_CHARS
@@ -108,17 +108,19 @@ const appendL2Instruction = ({ root, relativePath, instruction }) => {
 
     const backup = target + '.bak';
     try {
+      const backupInfo = fs.lstatSync(backup);
+      if (backupInfo.isSymbolicLink() || !backupInfo.isFile()) {
+        return { ok: false, reason: 'unsafe-backup-target' };
+      }
+      atomicWrite(backup, original.bytes, 0o600);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
       const descriptor = fs.openSync(backup, 'wx', 0o600);
       try {
         fs.writeFileSync(descriptor, original.bytes);
         fs.fsyncSync(descriptor);
       } finally {
         fs.closeSync(descriptor);
-      }
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!fs.readFileSync(backup).equals(original.bytes)) {
-        return { ok: false, reason: 'backup-conflict' };
       }
     }
 
