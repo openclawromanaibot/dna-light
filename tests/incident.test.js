@@ -28,7 +28,7 @@ test('keeps the start of the owner message and the tail of the runtime log', () 
   const message = 'incident: ' + 'x'.repeat(2_500);
   const log = 'OLD-LOG-START ' + 'x'.repeat(12_000) + 'LATEST-LOG-END';
   const prompt = buildInstructionPrompt({ message, log });
-  assert.match(prompt, /OWNER_MESSAGE:\\nincident:/);
+  assert.match(prompt, /OWNER_MESSAGE:\nincident:/);
   assert.match(prompt, /LATEST-LOG-END/);
   assert.doesNotMatch(prompt, /OLD-LOG-START/);
 });
