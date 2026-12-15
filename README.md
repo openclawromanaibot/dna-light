@@ -23,7 +23,7 @@ The adapter:
 - correlates the marked message with its own completed `agent_end` turn;
 - excludes all earlier conversation messages from the runtime log;
 - calls the host model API once for instruction generation;
-- delegates the update to the existing `skill_workshop` tool through an internal session event;
+- delegates the update to the existing `skill_workshop` tool through an internal session event (a separate executor agent turn, not another analysis/review pass);
 - reports success only after a matching `skill_changed` event confirms the instruction was committed.
 
 Internal event presentation and idempotency require OpenClaw **2026.12.11 or newer**. The package declares that compatibility floor. The target agent must have the existing `skill_workshop` tool available. If no relevant existing learned skill can be updated, the adapter fails closed and reports no successful activation.
