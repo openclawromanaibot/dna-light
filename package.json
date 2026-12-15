@@ -9,5 +9,14 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "openclaw": {
+    "extensions": ["./openclaw/index.mjs"],
+    "compat": {
+      "pluginApi": ">=2026.12.11"
+    },
+    "install": {
+      "minHostVersion": "2026.12.11"
+    }
   }
 }
