@@ -20,7 +20,6 @@ const createApi = () => {
   let modelCalls = 0;
   let queued = 0;
   const api = {
-    pluginConfig: { agentId: 'main' },
     runtime: {
       version: '2026.12.11',
       config: { current: () => ({ commands: { ownerAllowFrom: ['telegram:123'] } }) },
@@ -61,6 +60,7 @@ test('accepts only supported OpenClaw internal-event versions', () => {
 test('runs one marked owner incident and confirms the committed Skill Workshop change', async () => {
   const { api, handlers, counts } = createApi();
   const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+  api.on('skill_changed', adapter.onSkillChanged);
 
   adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
   adapter.onAgentEnd({
@@ -73,12 +73,13 @@ test('runs one marked owner incident and confirms the committed Skill Workshop c
 
   await adapter.waitForBackground();
   assert.deepEqual(counts(), { modelCalls: 1, queued: 1 });
-  assert.equal(handlers.skill_changed !== undefined, false);
+  assert.equal(handlers.skill_changed, adapter.onSkillChanged);
 });
 
 test('ignores non-owner and unmarked messages without model or executor calls', async () => {
   const { api, handlers, counts } = createApi();
   const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+  api.on('skill_changed', adapter.onSkillChanged);
 
   adapter.onMessageReceived({ content: ownerMessage }, { ...sourceContext, senderId: '999' });
   adapter.onMessageReceived({ content: 'ordinary message' }, sourceContext);
@@ -92,4 +93,5 @@ test('ignores non-owner and unmarked messages without model or executor calls', 
 
   await adapter.waitForBackground();
   assert.deepEqual(counts(), { modelCalls: 0, queued: 0 });
+  assert.equal(handlers.skill_changed, adapter.onSkillChanged);
 });
