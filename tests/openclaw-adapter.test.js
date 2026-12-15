@@ -15,15 +15,22 @@ const sourceContext = {
   sessionKey: 'agent:main:main',
 };
 
-const createApi = () => {
+const createApi = (version = '2026.12.11') => {
   const handlers = {};
+  const logs = [];
   let modelCalls = 0;
   let queued = 0;
   const api = {
     runtime: {
-      version: '2026.12.11',
+      version,
       config: { current: () => ({ commands: { ownerAllowFrom: ['telegram:123'] } }) },
-      llm: { complete: async () => { modelCalls += 1; return { instruction }; } },
+      llm: {
+        complete: async request => {
+          modelCalls += 1;
+          assert.doesNotMatch(request.messages[0].content, /PRIOR HISTORY/);
+          return { instruction };
+        },
+      },
       system: {
         captureSessionEventTarget: async () => ({ captured: true }),
         enqueueSessionEvent: (message, options) => {
@@ -44,10 +51,10 @@ const createApi = () => {
       },
     },
     lifecycle: { runInBackgroundContext: task => task(), onDispose: () => () => {} },
-    logger: { info: () => {}, warn: () => {} },
+    logger: { info: value => logs.push(value), warn: value => logs.push(value) },
     on: (name, handler) => { handlers[name] = handler; },
   };
-  return { api, handlers, counts: () => ({ modelCalls, queued }) };
+  return { api, handlers, logs, counts: () => ({ modelCalls, queued }) };
 };
 
 test('accepts only supported OpenClaw internal-event versions', () => {
@@ -58,7 +65,7 @@ test('accepts only supported OpenClaw internal-event versions', () => {
 });
 
 test('runs one marked owner incident and confirms the committed Skill Workshop change', async () => {
-  const { api, handlers, counts } = createApi();
+  const { api, handlers, logs, counts } = createApi();
   const adapter = createOpenClawAdapter({ api, agentId: 'main' });
   api.on('skill_changed', adapter.onSkillChanged);
 
@@ -66,6 +73,7 @@ test('runs one marked owner incident and confirms the committed Skill Workshop c
   adapter.onAgentEnd({
     success: true,
     messages: [
+      { role: 'user', content: 'PRIOR HISTORY must not enter the prompt' },
       { role: 'user', content: ownerMessage },
       { role: 'assistant', content: 'I investigated the timeout.' },
     ],
@@ -74,6 +82,8 @@ test('runs one marked owner incident and confirms the committed Skill Workshop c
   await adapter.waitForBackground();
   assert.deepEqual(counts(), { modelCalls: 1, queued: 1 });
   assert.equal(handlers.skill_changed, adapter.onSkillChanged);
+  assert.match(logs[0], /"ok":true/);
+  assert.match(logs[0], /"stage":"completed"/);
 });
 
 test('ignores non-owner and unmarked messages without model or executor calls', async () => {
@@ -94,4 +104,24 @@ test('ignores non-owner and unmarked messages without model or executor calls', 
   await adapter.waitForBackground();
   assert.deepEqual(counts(), { modelCalls: 0, queued: 0 });
   assert.equal(handlers.skill_changed, adapter.onSkillChanged);
+});
+
+test('fails closed on hosts without internal event guarantees', async () => {
+  const { api, logs, counts } = createApi('2026.12.10');
+  const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+  api.on('skill_changed', adapter.onSkillChanged);
+
+  adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  adapter.onAgentEnd({
+    success: true,
+    messages: [
+      { role: 'user', content: ownerMessage },
+      { role: 'assistant', content: 'I investigated the timeout.' },
+    ],
+  }, sourceContext);
+
+  await adapter.waitForBackground();
+  assert.deepEqual(counts(), { modelCalls: 1, queued: 0 });
+  assert.match(logs[0], /"ok":false/);
+  assert.match(logs[0], /"stage":"activation"/);
 });
