@@ -10,7 +10,8 @@ A working, minimal loop that turns an explicitly marked owner incident into one 
 - [x] Core incident marker detection and bounded message/log prompt.
 - [x] One-call instruction generation with strict output validation.
 - [x] Safe L2 append: backup, atomic write, read-back, rollback.
-- [x] Unit tests and CI (GitHub Actions).
+- [x] Unit tests.
+- [ ] Native validation through Hermes on the VPS (no GitHub Actions).
 - [ ] Thin runtime adapter: authenticated owner message, corresponding log, existing model API and existing authorized L2 executor.
 - [ ] End-to-end validation in the target runtime.
 
