@@ -38,4 +38,4 @@ Internal event presentation and idempotency require OpenClaw **2026.12.11 or new
 
 ## Status
 
-Core, runtime-neutral orchestration, and the OpenClaw plugin adapter are implemented. Unit tests and live OpenClaw runtime validation are tracked in [ROADMAP.md](ROADMAP.md).
+Core, runtime-neutral orchestration, and the OpenClaw plugin adapter are implemented. The full Node test suite passes locally; native VPS validation and live OpenClaw runtime acceptance remain open in [ROADMAP.md](ROADMAP.md).
