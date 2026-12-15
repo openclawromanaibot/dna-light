@@ -12,7 +12,7 @@ A working, minimal loop that turns an explicitly marked owner incident into one 
 - [x] Runtime-neutral orchestration contract and fail-closed sequencing.
 - [x] OpenClaw plugin adapter: owner allowlist, current-turn log capture, host model API, internal event handoff, and committed Skill Workshop confirmation.
 - [x] Focused unit tests for core and runtime orchestration.
-- [ ] Run the full Node test suite against the current PR head.
+- [x] Full Node test suite: 17/17 passed on Node 22.16.0 at the current PR head.
 - [ ] Native validation through Hermes on the VPS (no GitHub Actions).
 - [ ] End-to-end validation in the target OpenClaw runtime.
 
