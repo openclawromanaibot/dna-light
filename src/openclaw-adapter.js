@@ -91,7 +91,15 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
         return { ok: true, ownerId: source.channelId + ':' + source.senderId, logRef };
       },
       readRuntimeLog: async ref => ref === logRef ? runtimeLog : null,
-      complete: request => api.runtime.llm.complete(request),
+      complete: async request => {
+        const response = await api.runtime.llm.complete(request);
+        if (!response || typeof response !== 'object' ||
+            typeof response.text !== 'string' || response.text.length > 1024 * 1024 ||
+            response.stopReason === 'error' || response.stopReason === 'length') {
+          throw new Error('invalid-host-model-completion');
+        }
+        return response.text;
+      },
       applyL2: async () => ({
         ok: false,
         reason: 'owner-gated-l2-mutation-bridge-unavailable',
