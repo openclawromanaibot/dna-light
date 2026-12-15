@@ -1,46 +1,53 @@
 # DNA Light
 
-A minimal incident-analysis core with a thin OpenClaw event adapter.
+Turns incidents reported by the owner into L2 skill rules, through the existing authorized DNA lifecycle of the `dna-evolution-review` plugin.
 
 ## Flow
 
-1. Detect an explicit incident marker in a direct owner message.
-2. Capture only that message and subsequent messages from its completed turn.
-3. Make one model call to generate a bounded L2 instruction.
-4. Pass the instruction to the host's authorized L2 executor.
+1. **Detect.** A direct owner message with an incident marker (`incident`, `incendent`, `инцидент`, `инцендент`, `инциндент`).
+2. **Authenticate.** The owner is checked against `commands.ownerAllowFrom`, the direct conversation, and the bound agent session (the same checks as the host's owner-marker intake).
+3. **Preflight.** The bridge rechecks the live host configuration. If anything is missing, the run stops here with no model call and no write:
+   - the `dna-evolution-review` plugin and its identity binding;
+   - the owner opt-in `ownerIncidentAdvisory`;
+   - the standing `autoHandoffPolicy`;
+   - an enabled `l2ActivationGrants` entry with an existing skill;
+   - the proposal store.
+4. **Analyze (one model call).** The model sees the owner message, the turn before it plus the handling of the report, the granted skills, and earlier open incidents. It returns `{skill, instruction, recurrenceOf}`. The call is charged to the DNA lifecycle's shared daily provider budget.
+5. **Record.** A first incident is only recorded in `state/dna-light/incidents.json`: id, skill, rule, evidence hash. No message text is stored.
+6. **Implement a recurrence (at least two incidents).** When the owner reports the same problem again:
+   - DNA Light builds a pinned v2 request for the two incidents, with the rule appended under `## Incident rules` in the granted skill.
+   - It runs the host's `createPinnedProposalV2`: full semantic review against the pinned L0/L1/L2 corpus and an independent `dna-reviewer` binding to the exact skill bytes.
+   - Then `autoAcceptReviewedL2SkillProposal`: the standing grant accepts the proposal and the host's existing executor writes it under the DNA lock, keeping a backup.
 
-## Core contract
+DNA Light never writes a skill itself. It does not use `skill_workshop`, shell escapes, or a second writer. A single incident never produces a proposal, as the lifecycle requires (PR #799, owner decision 2026-12-15).
 
-The core exposes `runIncident({ event, host })`. The host supplies owner authentication, the corresponding bounded runtime log, model completion, and an authorized L2 executor. The core never reads or writes files.
+## Duplicates and failures
 
-## OpenClaw adapter status
+- Each source message is analyzed once. Incidents that went into a proposal never regroup.
+- A transient lifecycle failure (model unavailable, revoked authorization) leaves the incidents open for the next recurrence. A review refusal settles them.
+- Every run logs one line: `ok`, `stage`, `reason`, `status`, `incidentId`, `proposalId`. Rule text is never logged.
+- A proposal that the grant does not cover stays in the store as `awaiting-explicit-owner-acceptance`. The owner can accept it with `/dnaproposal-accept`.
 
-The adapter captures owner messages using `commands.ownerAllowFrom`, with the same direct-conversation and bound-agent checks as the host's own owner-marker intake. It correlates the marker with its completed turn and passes as context only the turn immediately before the marker plus the agent's handling of the report. Each source message is processed at most once. Because it reads the completed turn, enable conversation access for this trusted plugin with `plugins.entries.dna-light.hooks.allowConversationAccess: true`.
+## Installation
 
-**L2 activation is not available, and the run stops before the model call.** The host preflight refuses with `owner-gated-l2-mutation-bridge-unavailable`, so no model budget is spent on an instruction that could not be applied.
+Add the plugin directory to `plugins.load.paths`, then set:
 
-The existing authorized DNA lifecycle (`dna-evolution-review` in `job-search-automation`) was re-verified on 2026-12-15 against `dev` 010140d, the deployed dist `v0.6.2-dna-evolution-review-cb0d83e5`, and OpenClaw 2026.12.8:
+```json
+"dna-light": { "enabled": true, "hooks": { "allowConversationAccess": true }, "config": { "agentId": "main" } }
+```
 
-- Automatic implementation runs only through `autoAcceptReviewedL2SkillProposal`. It needs a persisted proposal and a full semantic corpus review, an independent reviewer binding to the exact skill bytes, and an enabled owner `l2ActivationGrants` entry for that skill. The existing atomic executor then writes under the DNA lock.
-- Proposals are created only by `createPinnedProposalV2`. Its draft step (`buildProposalPrompt`) requires **at least two incidents**.
-- One owner-marked incident is deliberately **advisory only**: "strictly advisory and never an automatic binding" (PR #799, 2026-12-10). The owner's model-processing consent of 2026-12-10 also excludes acceptance, binding and activation.
+`agentId` is the runtime agent bound in `dna-evolution-review`'s `identityBinding`. The gateway's `OPENCLAW_WORKSPACE` must be the bound workspace.
 
-So the existing lifecycle has no authorized path, automatic or manual, from a single owner incident to an L2 change. Feeding a DNA Light instruction into it would mean inventing a second incident or writing proposal and review records outside the generator. Both would bypass the lifecycle's gates, so DNA Light does neither.
+## Verification against the real host
 
-### Required owner decision
+```
+node scripts/verify-host-lifecycle.js <dna-evolution-review plugin dir> <source workspace> <openclaw.json>
+```
 
-Allow one owner-authenticated, owner-marked incident to produce a reviewed L2 skill proposal, while every other gate stays as it is: full semantic review, an independent `dna-reviewer` binding, an enabled standing `l2ActivationGrants` entry, the existing executor, and the shared 10-calls-per-day provider budget.
+The script copies the workspace into a temporary directory and runs the full cycle with the host's real lifecycle modules and the pinned L0 snapshot. Only the model and the reviewer agents are simulated. It checks unauthorized senders, record, recurrence leading to activation, redelivery, settled incidents, reviewer rejection, a disabled grant, and the opt-in switched off.
 
-If approved, the change is small. `dna-evolution-review` admits a single owner incident to proposal generation. DNA Light's `preflightL2`/`applyL2` then hand the instruction and target skill to that path instead of refusing. That host change lives in `job-search-automation`, so it needs a pull request there, a merge by another merger, and a deploy.
+## Limitations
 
-## Boundaries
-
-- L2 only; no L0/L1, source-code, permission, or runtime-configuration changes.
-- No full conversation history.
-- No direct Skill Workshop mutation.
-- No proposal database, version registry, duplicate writer, or new orchestrator.
-- No GitHub Actions.
-
-## Status
-
-Implemented and tested: detection, owner authentication, turn correlation, bounded context, one-call instruction generation, validation, duplicate suppression, and a fail-closed activation preflight. Automated L2 activation is blocked by the owner decision above. See [ROADMAP.md](ROADMAP.md).
+- `dna-evolution-review`'s own owner-marker intake still produces its advisory for the same message. Both share the 10-calls-per-day budget, at about 1 call per incident plus about 3 per implemented recurrence.
+- Only skills listed in an enabled grant can be changed. Today that is `brief-communication` and `git-branch-workflow`.
+- Pending incidents in memory are lost on a gateway restart before the turn ends. Recorded incidents persist for 30 days.

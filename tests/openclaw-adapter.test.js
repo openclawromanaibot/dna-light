@@ -53,7 +53,7 @@ test('stops a marked owner incident at the activation preflight without a model 
   assert.equal(logs.length, 1);
   assert.match(logs[0], /"ok":false/);
   assert.match(logs[0], /"stage":"activation-preflight"/);
-  assert.match(logs[0], /"reason":"owner-gated-l2-mutation-bridge-unavailable"/);
+  assert.match(logs[0], /"reason":"dna-lifecycle-unavailable"/);
 });
 
 // Capture what the adapter hands to the core without running the core.

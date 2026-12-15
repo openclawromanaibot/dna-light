@@ -82,3 +82,37 @@ test('does not call the model without a marker', async () => {
   assert.equal(calls, 0);
   assert.equal(result.reason, 'incident-marker-missing');
 });
+
+test('targeted output accepts only granted skills and known recurrences', () => {
+  const context = {
+    targets: [{ slug: 'brief-communication', description: 'short replies' }],
+    earlier: [{ id: 'owner-1', skill: 'brief-communication', instruction: 'Keep it short.' }],
+  };
+  const parse = value => parseInstruction(JSON.stringify(value), context);
+  assert.deepEqual(parse({ skill: 'brief-communication', instruction: 'Keep it\nshort.', recurrenceOf: 'owner-1' }),
+    { ok: true, value: { skill: 'brief-communication', instruction: 'Keep it short.', recurrenceOf: 'owner-1' } });
+  assert.equal(parse({ skill: 'other-skill', instruction: 'x rule', recurrenceOf: '' }).reason, 'skill-not-authorized');
+  assert.equal(parse({ skill: '', instruction: 'x rule', recurrenceOf: '' }).reason, 'no-applicable-skill');
+  assert.equal(parse({ skill: 'brief-communication', instruction: 'x rule', recurrenceOf: 'owner-9' }).reason,
+    'invalid-recurrence-reference');
+  assert.equal(parse({ instruction: 'x rule' }).reason, 'invalid-output-shape');
+  assert.equal(parse({ skill: 'brief-communication', instruction: 'x'.repeat(601), recurrenceOf: '' }).reason,
+    'instruction-too-long');
+});
+
+test('targeted prompt lists granted skills and earlier incidents as untrusted data', async () => {
+  let prompt = '';
+  const result = await analyzeIncident({
+    message: 'incident: wrong format', log: 'assistant: long reply',
+    context: { targets: [{ slug: 'brief-communication', description: 'short replies' }], earlier: [] },
+    complete: async request => {
+      prompt = request.messages[0].content;
+      return JSON.stringify({ skill: 'brief-communication', instruction: 'Keep replies short.', recurrenceOf: '' });
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.match(prompt, /SKILLS:\n\[\{"slug":"brief-communication"/);
+  assert.match(prompt, /EARLIER_INCIDENTS:\n\[\]/);
+  assert.equal((await analyzeIncident({ message: 'incident: x', log: 'y', context: { targets: [] , earlier: [] },
+    complete: async () => '{}' })).reason, 'invalid-analysis-input');
+});

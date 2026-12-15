@@ -1,11 +1,12 @@
 'use strict';
 
 const { isIncidentMessage } = require('./incident');
+const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
+const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_SEEN_MESSAGES = 500;
-const BRIDGE_UNAVAILABLE = 'owner-gated-l2-mutation-bridge-unavailable';
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const messageText = value => {
@@ -68,11 +69,14 @@ const ownerAllowed = (api, source) => {
 
 /**
  * OpenClaw event adapter.
- * Detection, owner authentication and turn correlation are automatic. Until a
- * supported bridge into the existing DNA owner/review-gated executor exists,
- * the run stops at the activation preflight: no model call, no write.
+ * Detection, owner authentication and turn correlation are automatic. The
+ * bridge hands confirmed recurrences to the existing DNA L2 lifecycle; when
+ * that lifecycle is unavailable the run stops before any model call.
  */
-function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date.now }) {
+function createOpenClawAdapter({
+  api, agentId, analyze = runIncident, now = Date.now,
+  bridge = createDnaLifecycleBridge({ api, agentId }),
+}) {
   const pending = new Map();
   const background = new Set();
   // One analysis per source message: redelivered events are ignored.
@@ -109,14 +113,19 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
   const processIncident = async (item, runtimeLog) => {
     const { source, content } = item;
     const logRef = 'turn:' + source.sessionKey + ':' + source.messageId;
+    const ref = crypto.createHash('sha256').update(source.sessionKey + '\n' + source.messageId).digest('hex');
+    const ownerStillAllowed = () => {
+      const currentSource = sourceFrom({ messageId: source.messageId }, source, agentId);
+      return Boolean(currentSource && ownerAllowed(api, currentSource));
+    };
     const host = {
       authenticateOwner: async () => {
-        const currentSource = sourceFrom({ messageId: source.messageId }, source, agentId);
-        if (!currentSource || !ownerAllowed(api, currentSource)) return { ok: false };
+        if (!ownerStillAllowed()) return { ok: false };
         return { ok: true, ownerId: source.channelId + ':' + source.senderId, logRef };
       },
-      readRuntimeLog: async ref => ref === logRef ? runtimeLog : null,
+      readRuntimeLog: async requested => requested === logRef ? runtimeLog : null,
       complete: async request => {
+        if (!await bridge.beforeProviderCall()) throw new Error('provider-budget-exhausted');
         const response = await api.runtime.llm.complete(request);
         if (!response || typeof response !== 'object' ||
             typeof response.text !== 'string' || response.text.length > 1024 * 1024 ||
@@ -125,17 +134,22 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
         }
         return response.text;
       },
-      // No supported bridge into the reviewed, owner-authorized DNA L2
-      // lifecycle exists, so refuse before any model call is spent.
-      preflightL2: async () => ({ ok: false, reason: BRIDGE_UNAVAILABLE }),
-      applyL2: async () => ({ ok: false, reason: BRIDGE_UNAVAILABLE }),
+      // Refuses (before any model call) unless the DNA lifecycle and a granted skill are available.
+      preflightL2: async () => bridge.preflight({ ref }),
+      applyL2: async analysis => bridge.apply({
+        analysis, ref, evidence: content + '\n' + runtimeLog, ownerStillAllowed,
+      }),
     };
 
     const result = await analyze({ event: { content }, host });
+    const activation = result.activation ?? {};
     api.logger?.info?.('dna-light incident run: ' + JSON.stringify({
       ok: result.ok === true,
       stage: result.stage ?? 'analysis',
       reason: result.reason ?? null,
+      status: activation.status ?? null,
+      incidentId: activation.incidentId ?? null,
+      proposalId: activation.proposalId ?? null,
       sessionKey: source.sessionKey,
       messageId: source.messageId,
     }));
