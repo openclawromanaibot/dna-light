@@ -27,10 +27,10 @@ test('prompt contains only the owner message and corresponding log', () => {
 test('redacts common credentials and personal identifiers from prompt input', () => {
   const prompt = buildInstructionPrompt({
     message: 'incident reported by person@example.com',
-    log: 'Authorization: Bearer abc.def.ghi\\napi_key=secret-value',
+    log: 'Authorization: Bearer abc.def.ghi\napi_key=secret-value',
   });
-  assert.doesNotMatch(prompt, /person@example\\.com|abc\\.def\\.ghi|secret-value/);
-  assert.match(prompt, /\\[REDACTED\\]/);
+  assert.doesNotMatch(prompt, /person@example\.com|abc\.def\.ghi|secret-value/);
+  assert.match(prompt, /\[REDACTED\]/);
 });
 
 test('rejects malformed and empty model output', () => {
