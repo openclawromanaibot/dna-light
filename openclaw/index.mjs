@@ -14,8 +14,16 @@ export default {
       return;
     }
 
-    const adapter = createOpenClawAdapter({ api, agentId });
+    const opencode = api.pluginConfig?.opencode ?? {};
+    const adapter = createOpenClawAdapter({ api, agentId, opencode });
     api.on('message_received', adapter.onMessageReceived);
     api.on('agent_end', adapter.onAgentEnd);
+    api.registerCommand({
+      name: 'dnaenforce',
+      description: 'DNA Light: confirm an infrastructure enforcement plan (/dnaenforce <id>)',
+      acceptsArgs: true,
+      requireAuth: true,
+      handler: ctx => adapter.onEnforceCommand(ctx),
+    });
   },
 };

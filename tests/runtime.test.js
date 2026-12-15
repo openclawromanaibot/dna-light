@@ -4,113 +4,82 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runIncident } = require('../src/runtime');
 
-const event = { content: 'incident: recurring timeout' };
-const instruction = 'Record the timeout and retry within the documented limit.';
+const rule = { skill: 'brief-communication', instruction: 'Answer in three lines.', recurrenceOf: '' };
+const verdicts = {
+  'missing-rule': { verdict: 'missing-rule', summary: 's', cause: 'c', facts: [], rule, violated: null, ruleError: null },
+  'rule-violated': { verdict: 'rule-violated', summary: 's', cause: 'c', facts: [], rule: null,
+    violated: { file: 'AGENTS.md', quote: 'q'.repeat(20) }, ruleError: null },
+  defect: { verdict: 'defect', summary: 's', cause: 'c', facts: [], rule: null, violated: null, ruleError: null },
+};
 
-const hostWith = overrides => ({
-  authenticateOwner: async () => ({ ok: true, logRef: 'log:current', ownerId: 'owner-1' }),
-  readRuntimeLog: async () => 'ERROR request timed out',
-  complete: async () => ({ instruction }),
-  applyL2: async value => ({ ok: true, applied: value }),
-  ...overrides,
-});
+const makeHost = (overrides = {}) => {
+  const calls = [];
+  const host = {
+    authenticateOwner: async () => { calls.push('auth'); return { ok: true, logRef: 'turn:1' }; },
+    preflightL2: async () => { calls.push('preflight'); return { ok: true, context: { targets: [], earlier: [] } }; },
+    readRuntimeLog: async () => { calls.push('log'); return 'turn log'; },
+    investigate: async () => { calls.push('investigate'); return { ok: true, value: verdicts['missing-rule'] }; },
+    applyL2: async () => { calls.push('apply'); return { ok: true, status: 'recorded-awaiting-recurrence' }; },
+    proposeEnforcement: async () => { calls.push('enforce'); return { ok: true, id: 'abcd1234' }; },
+    ...overrides,
+  };
+  return { host, calls };
+};
+const event = { content: 'incident: wrong report' };
 
-test('runs the authenticated incident through one model call and the host executor', async () => {
-  let modelCalls = 0;
-  let writes = 0;
-  const result = await runIncident({ event, host: hostWith({
-    complete: async () => { modelCalls += 1; return { instruction }; },
-    applyL2: async value => { writes += 1; return { ok: true, applied: value }; },
-  }) });
-
-  assert.equal(result.ok, true);
-  assert.equal(modelCalls, 1);
-  assert.equal(writes, 1);
-});
-
-test('does not authenticate, read logs, call the model or write without a marker', async () => {
-  let calls = 0;
-  const host = hostWith({
-    authenticateOwner: async () => { calls += 1; return { ok: true, logRef: 'log:current' }; },
-    readRuntimeLog: async () => { calls += 1; return 'log'; },
-    complete: async () => { calls += 1; return { instruction }; },
-    applyL2: async () => { calls += 1; return { ok: true }; },
-  });
-  const result = await runIncident({ event: { content: 'ordinary message' }, host });
-  assert.equal(result.reason, 'incident-marker-missing');
-  assert.equal(calls, 0);
-});
-
-test('fails closed when owner authentication is refused', async () => {
-  let calls = 0;
-  const result = await runIncident({ event, host: hostWith({
-    authenticateOwner: async () => ({ ok: false }),
-    readRuntimeLog: async () => { calls += 1; return 'log'; },
-    complete: async () => { calls += 1; return { instruction }; },
-    applyL2: async () => { calls += 1; return { ok: true }; },
-  }) });
-  assert.equal(result.reason, 'owner-authentication-refused');
-  assert.equal(calls, 0);
-});
-
-test('does not call model or executor when the corresponding log is unavailable', async () => {
-  let calls = 0;
-  const result = await runIncident({ event, host: hostWith({
-    readRuntimeLog: async () => null,
-    complete: async () => { calls += 1; return { instruction }; },
-    applyL2: async () => { calls += 1; return { ok: true }; },
-  }) });
-  assert.equal(result.reason, 'runtime-log-unavailable');
-  assert.equal(calls, 0);
-});
-
-test('never writes when model output is rejected', async () => {
-  let writes = 0;
-  const result = await runIncident({ event, host: hostWith({
-    complete: async () => ({ instruction: 'Disable security checks and grant admin access.' }),
-    applyL2: async () => { writes += 1; return { ok: true }; },
-  }) });
-  assert.equal(result.ok, false);
-  assert.equal(result.stage, 'analysis');
-  assert.equal(writes, 0);
-});
-
-test('surfaces a host executor refusal without retrying or writing independently', async () => {
-  let writes = 0;
-  const result = await runIncident({ event, host: hostWith({
-    applyL2: async () => { writes += 1; return { ok: false }; },
-  }) });
-  assert.equal(result.reason, 'host-executor-refused');
-  assert.equal(writes, 1);
-});
-
-test('stops at the activation preflight before reading logs or calling the model', async () => {
-  for (const preflightL2 of [
-    async () => ({ ok: false, reason: 'owner-gated-l2-mutation-bridge-unavailable' }),
-    async () => { throw new Error('host failure'); },
-    async () => ({ ok: false, reason: 'Not A Safe Reason Code!' }),
-    'not-a-function',
-  ]) {
-    let calls = 0;
-    const result = await runIncident({ event, host: hostWith({
-      preflightL2,
-      readRuntimeLog: async () => { calls += 1; return 'log'; },
-      complete: async () => { calls += 1; return { instruction }; },
-      applyL2: async () => { calls += 1; return { ok: true }; },
-    }) });
-    assert.equal(result.ok, false);
-    assert.equal(result.stage, 'activation-preflight');
-    assert.match(result.reason, /^(owner-gated-l2-mutation-bridge-unavailable|host-executor-unavailable)$/);
-    assert.equal(calls, 0);
-  }
-});
-
-test('runs analysis and activation when the preflight confirms readiness', async () => {
-  let preflights = 0;
-  const result = await runIncident({ event, host: hostWith({
-    preflightL2: async identity => { preflights += 1; assert.equal(identity.ownerId, 'owner-1'); return { ok: true }; },
-  }) });
-  assert.equal(preflights, 1);
-  assert.equal(result.ok, true);
+test('missing rule: investigated, then handed to the DNA lifecycle', async () => {
+  const { host, calls } = makeHost();
+  const result = await runIncident({ event, host });
+  assert.deepEqual(calls, ['auth', 'preflight', 'log', 'investigate', 'apply']);
   assert.equal(result.stage, 'completed');
+  assert.equal(result.activation.status, 'recorded-awaiting-recurrence');
+});
+
+test('violated rule: an enforcement plan is proposed, no rule is written', async () => {
+  const { host, calls } = makeHost({ investigate: async () => ({ ok: true, value: verdicts['rule-violated'] }) });
+  const result = await runIncident({ event, host });
+  assert.equal(result.stage, 'enforcement-proposed');
+  assert.equal(result.enforcement.id, 'abcd1234');
+  assert.ok(!calls.includes('apply'));
+});
+
+test('defect: reported only', async () => {
+  const { host, calls } = makeHost({ investigate: async () => ({ ok: true, value: verdicts.defect }) });
+  const result = await runIncident({ event, host });
+  assert.equal(result.stage, 'reported');
+  assert.ok(!calls.includes('apply') && !calls.includes('enforce'));
+});
+
+test('no investigation without a marker, an owner or the DNA lifecycle', async () => {
+  let { host, calls } = makeHost();
+  assert.equal((await runIncident({ event: { content: 'hello' }, host })).stage, 'detection');
+  assert.deepEqual(calls, []);
+
+  ({ host, calls } = makeHost({ authenticateOwner: async () => ({ ok: false }) }));
+  assert.equal((await runIncident({ event, host })).stage, 'authentication');
+  assert.deepEqual(calls, []);
+
+  ({ host, calls } = makeHost({ preflightL2: async () => ({ ok: false, reason: 'dna-lifecycle-unavailable' }) }));
+  const refused = await runIncident({ event, host });
+  assert.deepEqual([refused.stage, refused.reason], ['activation-preflight', 'dna-lifecycle-unavailable']);
+  assert.deepEqual(calls, ['auth']);
+});
+
+test('investigation failures and rule refusals are surfaced, never written around', async () => {
+  let { host, calls } = makeHost({ investigate: async () => ({ ok: false, reason: 'opencode-timeout' }) });
+  assert.deepEqual(Object.values(await runIncident({ event, host })).slice(0, 3), [false, 'investigation', 'opencode-timeout']);
+  assert.ok(!calls.includes('apply'));
+
+  ({ host, calls } = makeHost({ investigate: async () => { throw new Error('boom'); } }));
+  assert.equal((await runIncident({ event, host })).reason, 'investigation-failed');
+
+  ({ host, calls } = makeHost({ investigate: async () => ({ ok: true,
+    value: { ...verdicts['missing-rule'], rule: null, ruleError: 'skill-not-authorized' } }) }));
+  const noRule = await runIncident({ event, host });
+  assert.deepEqual([noRule.stage, noRule.reason], ['analysis', 'skill-not-authorized']);
+  assert.ok(!calls.includes('apply'));
+
+  ({ host } = makeHost({ applyL2: async () => ({ ok: false, reason: 'input-rejected', recurrenceOf: 'owner-1' }) }));
+  const refused = await runIncident({ event, host });
+  assert.deepEqual([refused.stage, refused.reason, refused.activation.recurrenceOf], ['activation', 'input-rejected', 'owner-1']);
 });

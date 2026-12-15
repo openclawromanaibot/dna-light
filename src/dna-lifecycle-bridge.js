@@ -343,7 +343,13 @@ function createDnaLifecycleBridge({ api, agentId, env = process.env, now = Date.
     return { ...visible, incidentId: current.id, recurrenceOf: earlier.id };
   });
 
-  return { preflight, apply, beforeProviderCall };
+  /** The bound agent workspace, or null while the host is unavailable. */
+  const workspaceRoot = () => {
+    const host = resolveHost();
+    return host.ok ? host.root : null;
+  };
+
+  return { preflight, apply, beforeProviderCall, workspaceRoot };
 }
 
 module.exports = { createDnaLifecycleBridge, loadLifecycle, appendRule, hostPluginRoot, RETRYABLE_REASONS };

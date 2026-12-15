@@ -1,89 +1,103 @@
 'use strict';
 
-const { analyzeIncident, isIncidentMessage } = require('./incident');
+const { isIncidentMessage } = require('./incident');
+
+const REASON = /^[a-z0-9-]{1,80}$/;
+const reasonOf = (value, fallback) =>
+  value && typeof value === 'object' && typeof value.reason === 'string' && REASON.test(value.reason)
+    ? value.reason : fallback;
 
 /**
- * Run one incident through host-provided capabilities.
- * The host owns authentication, log lookup, model credentials and L2 authorization.
- * This module never reads or writes files and never grants execution authority.
+ * One owner incident: detect -> authenticate -> investigate -> route.
+ *   missing-rule  -> the rule goes to the DNA L2 lifecycle (recorded; implemented on recurrence)
+ *   rule-violated -> an enforcement plan awaits the owner's confirmation
+ *   defect, unclear -> reported to the owner
+ * The host owns authentication, evidence access, the investigator and every write.
  *
- * @param {{event:unknown,host:{authenticateOwner:(event:unknown)=>Promise<unknown>|unknown,
- *   readRuntimeLog:(source:unknown)=>Promise<unknown>|unknown,
- *   complete:(request:unknown)=>Promise<unknown>,
- *   preflightL2?:(identity:unknown)=>Promise<unknown>|unknown,
- *   applyL2:(analysis:unknown,identity:unknown)=>Promise<unknown>|unknown}}} input
+ * @param {{event:unknown,host:{authenticateOwner:Function, readRuntimeLog:Function,
+ *   preflightL2:Function, investigate:Function, applyL2:Function, proposeEnforcement:Function}}} input
  */
 async function runIncident(input) {
   const event = input?.event;
   const host = input?.host;
-
   if (!event || typeof event !== 'object' || !host ||
-      typeof host.authenticateOwner !== 'function' ||
-      typeof host.readRuntimeLog !== 'function' ||
-      typeof host.complete !== 'function' ||
-      typeof host.applyL2 !== 'function') {
+      ['authenticateOwner', 'readRuntimeLog', 'preflightL2', 'investigate', 'applyL2', 'proposeEnforcement']
+        .some(name => typeof host[name] !== 'function')) {
     return { ok: false, stage: 'preflight', reason: 'invalid-host-adapter' };
   }
 
   const message = typeof event.content === 'string' ? event.content : '';
-  if (!isIncidentMessage(message)) {
-    return { ok: false, stage: 'detection', reason: 'incident-marker-missing' };
-  }
+  if (!isIncidentMessage(message)) return { ok: false, stage: 'detection', reason: 'incident-marker-missing' };
 
   let identity;
   try {
     identity = await host.authenticateOwner(event);
   } catch {
-    return { ok: false, stage: 'authentication', reason: 'owner-authentication-failed' };
+    identity = null;
   }
   if (!identity || typeof identity !== 'object' || identity.ok !== true || !identity.logRef) {
     return { ok: false, stage: 'authentication', reason: 'owner-authentication-refused' };
   }
 
-  // Optional host preflight: when the authorized L2 lifecycle cannot accept an
-  // instruction, stop before reading logs or spending a model call. A ready
-  // host may return the authorized targets and earlier incidents as context.
-  let context;
-  if (host.preflightL2 !== undefined) {
-    let ready;
-    try {
-      ready = typeof host.preflightL2 === 'function' ? await host.preflightL2(identity) : null;
-    } catch {
-      ready = null;
-    }
-    if (!ready || typeof ready !== 'object' || ready.ok !== true) {
-      const reason = ready && typeof ready.reason === 'string' && /^[a-z0-9-]{1,80}$/.test(ready.reason)
-        ? ready.reason : 'host-executor-unavailable';
-      return { ok: false, stage: 'activation-preflight', reason };
-    }
-    context = ready.context;
+  // The DNA lifecycle must be available before any model work is spent.
+  let ready;
+  try {
+    ready = await host.preflightL2(identity);
+  } catch {
+    ready = null;
+  }
+  if (!ready || ready.ok !== true) {
+    return { ok: false, stage: 'activation-preflight', reason: reasonOf(ready, 'host-executor-unavailable') };
   }
 
   let log;
   try {
     log = await host.readRuntimeLog(identity.logRef);
   } catch {
-    return { ok: false, stage: 'log', reason: 'runtime-log-unavailable' };
+    log = null;
   }
-  if (typeof log !== 'string' || !log.trim()) {
-    return { ok: false, stage: 'log', reason: 'runtime-log-unavailable' };
-  }
+  if (typeof log !== 'string' || !log.trim()) return { ok: false, stage: 'log', reason: 'runtime-log-unavailable' };
 
-  const analysis = await analyzeIncident({ complete: host.complete, message, log, context });
-  if (!analysis.ok) return { ...analysis, stage: 'analysis' };
-
+  let investigation;
   try {
-    const activation = await host.applyL2(analysis.value, identity);
-    if (!activation || typeof activation !== 'object' || activation.ok !== true) {
-      const reason = activation && typeof activation.reason === 'string' &&
-        /^[a-z0-9-]{1,80}$/.test(activation.reason) ? activation.reason : 'host-executor-refused';
-      return { ok: false, stage: 'activation', reason, analysis: analysis.value,
+    investigation = await host.investigate({ message, log, context: ready.context });
+  } catch {
+    investigation = null;
+  }
+  if (!investigation || investigation.ok !== true) {
+    return { ok: false, stage: 'investigation', reason: reasonOf(investigation, 'investigation-failed') };
+  }
+  const verdict = investigation.value;
+
+  if (verdict.verdict === 'rule-violated') {
+    let plan;
+    try {
+      plan = await host.proposeEnforcement(verdict);
+    } catch {
+      plan = null;
+    }
+    if (!plan || plan.ok !== true) {
+      return { ok: false, stage: 'enforcement', reason: reasonOf(plan, 'enforcement-unavailable'), verdict };
+    }
+    return { ok: true, stage: 'enforcement-proposed', verdict, enforcement: { id: plan.id } };
+  }
+
+  if (verdict.verdict === 'missing-rule') {
+    if (!verdict.rule) return { ok: false, stage: 'analysis', reason: verdict.ruleError || 'no-applicable-skill', verdict };
+    let activation;
+    try {
+      activation = await host.applyL2(verdict.rule, identity);
+    } catch {
+      activation = null;
+    }
+    if (!activation || activation.ok !== true) {
+      return { ok: false, stage: 'activation', reason: reasonOf(activation, 'host-executor-refused'), verdict,
         ...(activation && typeof activation === 'object' ? { activation } : {}) };
     }
-    return { ok: true, stage: 'completed', instruction: analysis.value, activation };
-  } catch {
-    return { ok: false, stage: 'activation', reason: 'host-executor-failed', analysis: analysis.value };
+    return { ok: true, stage: 'completed', verdict, activation };
   }
+
+  return { ok: true, stage: 'reported', verdict };
 }
 
 module.exports = { runIncident };

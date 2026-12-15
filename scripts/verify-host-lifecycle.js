@@ -68,18 +68,6 @@ let reviewerDecision = 'approved';
 const api = {
   runtime: {
     config: { current: () => config },
-    llm: {
-      complete: async request => {
-        calls.llm += 1;
-        const prompt = request.messages[0].content;
-        const earlier = JSON.parse(prompt.split('EARLIER_INCIDENTS:\n')[1].split('\n')[0]);
-        const instruction = /UNRELATED/.test(prompt) ? 'Keep greetings out of status replies.' : RULE;
-        const same = earlier.find(item => item.instruction === instruction);
-        return { stopReason: 'stop', text: JSON.stringify({
-          skill: SKILL, instruction, recurrenceOf: same ? same.id : '',
-        }) };
-      },
-    },
     subagent: {
       complete: async request => {
         assert.notEqual(request.agentId, 'main', 'reviews must not run on the authoring agent');
@@ -112,7 +100,20 @@ const api = {
 const logs = [];
 const env = { OPENCLAW_WORKSPACE: root };
 const bridge = createDnaLifecycleBridge({ api, agentId: 'main', env });
-const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge });
+// Simulated investigator (OpenCode): a missing-rule verdict, recurrence matched by identical rule text.
+const runAgent = async input => {
+  calls.llm += 1;
+  assert.equal(input.config.permission.shell, 'deny', 'the investigator must be read-only');
+  assert.notEqual(input.auto, true, 'the investigator must not auto-approve');
+  const earlier = JSON.parse(input.task.split('## EARLIER_INCIDENTS (open, same owner)\n')[1].split('\n')[0]);
+  const instruction = /UNRELATED/.test(input.task) ? 'Keep greetings out of status replies.' : RULE;
+  const same = earlier.find(item => item.instruction === instruction);
+  return { ok: true, text: JSON.stringify({
+    verdict: 'missing-rule', summary: 'The reply format was wrong.', cause: 'No rule covers it.', facts: [],
+    violated: null, rule: { skill: SKILL, instruction, recurrenceOf: same ? same.id : '' },
+  }) };
+};
+const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent, facts: async () => 'now: test' });
 const skillFile = path.join(root, 'skills', SKILL, 'SKILL.md');
 const original = fs.readFileSync(skillFile, 'utf8');
 
@@ -149,7 +150,7 @@ const report = async (text, sessionContext = {}) => {
   assert.equal(calls.llm, 1);
   assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
   assert.equal(notices.length, 1);
-  assert.match(notices[0].notice.text, /инцидент записан/);
+  assert.match(notices[0].notice.text, /Записано правило-кандидат/);
   assert.deepEqual(notices[0].deliver, {});
 
   // 3. Same problem again: proposal through the host lifecycle, auto-accepted under the grant.
@@ -207,7 +208,7 @@ const report = async (text, sessionContext = {}) => {
   const fifth = await report('incident: something else');
   assert.equal(fifth.stage, 'activation-preflight');
   assert.equal(fifth.reason, 'no-granted-l2-skill');
-  assert.match(notices.at(-1).notice.text, /no-granted-l2-skill\)?\. Модель не вызывалась/);
+  assert.match(notices.at(-1).notice.text, /no-granted-l2-skill\)?\. Расследование не запускалось/);
   assert.equal(calls.llm, llmBefore);
 
   // 8. Owner-incident processing switched off: refuses before any model call.
