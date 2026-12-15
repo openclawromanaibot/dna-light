@@ -17,7 +17,5 @@ export default {
     const adapter = createOpenClawAdapter({ api, agentId });
     api.on('message_received', adapter.onMessageReceived);
     api.on('agent_end', adapter.onAgentEnd);
-    api.on('skill_changed', adapter.onSkillChanged);
-    api.lifecycle?.onDispose?.(() => adapter.waitForBackground());
   },
 };
