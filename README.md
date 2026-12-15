@@ -7,8 +7,7 @@ A minimal, runtime-independent incident-to-L2 improvement loop for AI agents.
 1. Detect an explicit incident marker in an authenticated owner message.
 2. Capture only that message and its corresponding bounded runtime log.
 3. Make one model call to produce a concise proposed L2 instruction.
-4. Pass the result to the existing authorized executor.
-5. Pass the instruction to the host's existing authorized L2 executor through a thin runtime adapter.
+4. Pass the instruction through a thin runtime adapter to the host's existing authorized L2 executor.
 
 ## Boundaries
 
