@@ -21,4 +21,4 @@ A minimal, runtime-independent incident-to-L2 improvement loop for AI agents.
 
 ## Status
 
-Core incident analysis, one-call generation, and guarded L2 append are implemented. Automated tests run in GitHub Actions. Runtime adapter and live validation remain open in [ROADMAP.md](ROADMAP.md).
+Core incident analysis, one-call generation, and guarded L2 append are implemented. Tests are run through the project’s external validation process; GitHub Actions is not used. Runtime adapter and live validation remain open in [ROADMAP.md](ROADMAP.md).
