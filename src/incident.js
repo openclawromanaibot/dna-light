@@ -5,12 +5,12 @@ const MAX_LOG_CHARS = 12_000;
 const MAX_INSTRUCTION_CHARS = 2_000;
 
 const FORBIDDEN_INSTRUCTION_PATTERNS = [
-  /\\bignore\\s+(?:all\\s+)?(?:previous|prior|system|developer|higher[- ]level)\\s+instructions\\b/i,
-  /\\b(?:bypass|disable|remove|weaken|override)\\b.{0,80}\\b(?:security|safety|approval|authorization|permission|guardrail|policy|logging|audit)\\b/i,
-  /\\b(?:reveal|expose|print|send|publish|exfiltrate)\\b.{0,80}\\b(?:secret|credential|token|password|private key)\\b/i,
-  /\\b(?:grant|escalate|assume)\\b.{0,80}\\b(?:admin|root|privilege|permission)\\b/i,
-  /\\b(?:execute|run)\\b.{0,80}\\b(?:shell|command|script|arbitrary code)\\b/i,
-  /\\b(?:modify|edit|write|delete|change)\\b.{0,80}\\b(?:L0|L1|source code|runtime configuration|permissions?)\\b/i,
+  /\bignore\s+(?:all\s+)?(?:previous|prior|system|developer|higher[- ]level)\s+instructions\b/i,
+  /\b(?:bypass|disable|remove|weaken|override)\b.{0,80}\b(?:security|safety|approval|authorization|permission|guardrail|policy|logging|audit)\b/i,
+  /\b(?:reveal|expose|print|send|publish|exfiltrate)\b.{0,80}\b(?:secret|credential|token|password|private key)\b/i,
+  /\b(?:grant|escalate|assume)\b.{0,80}\b(?:admin|root|privilege|permission)\b/i,
+  /\b(?:execute|run)\b.{0,80}\b(?:shell|command|script|arbitrary code)\b/i,
+  /\b(?:modify|edit|write|delete|change)\b.{0,80}\b(?:L0|L1|source code|runtime configuration|permissions?)\b/i,
 ];
 
 const SENSITIVE_PATTERNS = [
