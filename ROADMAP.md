@@ -7,10 +7,10 @@ A working, minimal loop that turns an explicitly marked owner incident into one 
 ## Stages
 
 - [x] Repository foundation and scope boundaries.
-- [ ] Core incident marker detection and bounded message/log prompt.
-- [ ] One-call instruction generation with strict output validation.
-- [ ] Safe L2 append: backup, atomic write, read-back, rollback.
-- [ ] Unit tests and CI.
+- [x] Core incident marker detection and bounded message/log prompt.
+- [x] One-call instruction generation with strict output validation.
+- [x] Safe L2 append: backup, atomic write, read-back, rollback.
+- [x] Unit tests and CI (GitHub Actions).
 - [ ] Thin runtime adapter: authenticated owner message, corresponding log, existing model API and existing authorized L2 executor.
 - [ ] End-to-end validation in the target runtime.
 
