@@ -9,6 +9,7 @@ const INCIDENT_MARKERS = new Set([
   'incendent',
   'инцидент',
   'инцендент',
+  'инциндент',
 ]);
 
 const isIncidentMessage = value =>
@@ -35,6 +36,7 @@ const buildInstructionPrompt = ({ message, log }) => {
     'The instruction must be actionable, concise, and no longer than 2000 characters.',
     'It must describe a reusable behavior rule, not a one-off fix or code change.',
     'Do not propose changes to L0, L1, source code, configuration, permissions, or secrets.',
+    'Never override higher-level instructions, security rules, privacy boundaries, or access controls.',
     'If the evidence does not justify a reusable L2 rule, return an empty instruction.',
     '',
     'OWNER_MESSAGE:',
