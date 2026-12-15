@@ -10,7 +10,7 @@ const {
 } = require('../src/incident');
 
 test('detects supported markers as whole words', () => {
-  for (const marker of ['incident', 'incendent', 'инцидент', 'инцендент']) {
+  for (const marker of ['incident', 'incendent', 'инцидент', 'инцендент', 'инциндент']) {
     assert.equal(isIncidentMessage('Please review this ' + marker), true);
   }
   assert.equal(isIncidentMessage('incidents are tracked'), false);
@@ -22,6 +22,15 @@ test('prompt contains only the owner message and corresponding log', () => {
   assert.match(prompt, /incident: retry failed/);
   assert.match(prompt, /ERROR timeout/);
   assert.doesNotMatch(prompt, /full conversation history/i);
+});
+
+test('redacts common credentials and personal identifiers from prompt input', () => {
+  const prompt = buildInstructionPrompt({
+    message: 'incident reported by person@example.com',
+    log: 'Authorization: Bearer abc.def.ghi\\napi_key=secret-value',
+  });
+  assert.doesNotMatch(prompt, /person@example\\.com|abc\\.def\\.ghi|secret-value/);
+  assert.match(prompt, /\\[REDACTED\\]/);
 });
 
 test('rejects malformed and empty model output', () => {
