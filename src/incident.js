@@ -4,6 +4,17 @@ const MAX_MESSAGE_CHARS = 2_000;
 const MAX_LOG_CHARS = 12_000;
 const MAX_INSTRUCTION_CHARS = 2_000;
 
+const SENSITIVE_PATTERNS = [
+  /\\bBearer\\s+[A-Za-z0-9._~+/-]+=*/gi,
+  /\\b(?:ghp_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+/gi,
+  /\\b[\\w.+-]+@[\\w.-]+\\.[A-Za-z]{2,}\\b/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\\s*[:=]\\s*[^\\s,;]+/gi,
+];
+
+const redactSensitive = value =>
+  SENSITIVE_PATTERNS.reduce((text, pattern) => text.replace(pattern, '[REDACTED]'), value);
+
 const INCIDENT_MARKERS = new Set([
   'incident',
   'incendent',
@@ -18,7 +29,7 @@ const isIncidentMessage = value =>
     .some(word => INCIDENT_MARKERS.has(word));
 
 const boundedText = (value, limit) =>
-  typeof value === 'string' ? value.trim().slice(-limit) : '';
+  typeof value === 'string' ? redactSensitive(value).trim().slice(-limit) : '';
 
 const buildInstructionPrompt = ({ message, log }) => {
   const ownerMessage = boundedText(message, MAX_MESSAGE_CHARS);
