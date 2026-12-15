@@ -3,7 +3,6 @@
 const { isIncidentMessage } = require('./incident');
 const { runIncident } = require('./runtime');
 
-const INTERNAL_EVENT_MIN_VERSION = [2026, 12, 11];
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -192,22 +191,11 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
     const runtimeLog = boundedTurnLog(event.messages, turnIndex);
     if (!runtimeLog) return;
 
-    if (typeof api.lifecycle?.runInBackgroundContext !== 'function') {
-      api.logger?.warn?.('dna-light skipped: managed background context unavailable');
-      return;
-    }
-
-    const task = api.lifecycle.runInBackgroundContext(async () => {
-      try {
-        await processIncident(item, runtimeLog);
-      } catch {
-        api.logger?.warn?.('dna-light incident processing failed safely');
-      }
+    const task = processIncident(item, runtimeLog).catch(() => {
+      api.logger?.warn?.('dna-light incident processing failed safely');
     });
-    if (task && typeof task.then === 'function') {
-      background.add(task);
-      task.catch(() => {}).finally(() => background.delete(task));
-    }
+    background.add(task);
+    task.finally(() => background.delete(task));
   };
 
   return {
@@ -219,5 +207,4 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
 
 module.exports = {
   createOpenClawAdapter,
-  supportsInternalEvents,
 };
