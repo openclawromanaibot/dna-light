@@ -8,7 +8,7 @@ A minimal, runtime-independent incident-to-L2 improvement loop for AI agents.
 2. Capture only that message and its corresponding bounded runtime log.
 3. Make one model call to produce a concise proposed L2 instruction.
 4. Pass the result to the existing authorized executor.
-5. Append the instruction to the configured L2 file with backup, read-back verification, and rollback on failure.
+5. Pass the instruction to the host's existing authorized L2 executor through a thin runtime adapter.
 
 ## Boundaries
 
@@ -21,4 +21,4 @@ A minimal, runtime-independent incident-to-L2 improvement loop for AI agents.
 
 ## Status
 
-Core incident analysis, one-call generation, and guarded L2 append are implemented. Tests are run through the project’s external validation process; GitHub Actions is not used. Runtime adapter and live validation remain open in [ROADMAP.md](ROADMAP.md).
+Core incident analysis and one-call instruction generation are implemented. L2 writes are deliberately delegated to the host's existing authorized executor. Tests are run through the external native validation process; GitHub Actions is not used. Runtime adapter and live validation remain open in [ROADMAP.md](ROADMAP.md).
