@@ -26,7 +26,7 @@ const createApi = () => {
         complete: async request => {
           modelCalls += 1;
           assert.doesNotMatch(request.messages[0].content, /PRIOR HISTORY/);
-          return { instruction };
+          return { text: JSON.stringify({ instruction }), stopReason: 'stop' };
         },
       },
     },
