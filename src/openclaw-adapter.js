@@ -17,11 +17,12 @@ const versionParts = value => {
 
 const supportsInternalEvents = value => {
   const actual = versionParts(value);
-  return Boolean(actual && actual.some((part, index) =>
-    part !== INTERNAL_EVENT_MIN_VERSION[index] &&
-    actual.slice(0, index).every((prior, priorIndex) => prior === INTERNAL_EVENT_MIN_VERSION[priorIndex]) &&
-    part > INTERNAL_EVENT_MIN_VERSION[index]) ||
-    actual && actual.every((part, index) => part === INTERNAL_EVENT_MIN_VERSION[index]));
+  if (!actual) return false;
+  for (let index = 0; index < INTERNAL_EVENT_MIN_VERSION.length; index += 1) {
+    if (actual[index] > INTERNAL_EVENT_MIN_VERSION[index]) return true;
+    if (actual[index] < INTERNAL_EVENT_MIN_VERSION[index]) return false;
+  }
+  return true;
 };
 
 const messageText = value => {
@@ -87,10 +88,8 @@ const instructionInArtifact = (artifact, instruction) => {
 };
 
 /**
- * OpenClaw adapter. Owner authentication and the matching per-turn runtime log
- * are captured from host hooks; the core receives no session history.
- * L2 changes are delegated to the host's Skill Workshop tool and confirmed
- * through the host's committed skill_changed event.
+ * OpenClaw adapter. It captures only the marked owner's current turn.
+ * L2 changes are delegated to Skill Workshop and confirmed by skill_changed.
  */
 function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date.now }) {
   const pending = new Map();
@@ -194,7 +193,9 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
 
   const onAgentEnd = (event, context) => {
     const sessionKey = context?.sessionKey;
-    if (event?.success !== true || typeof sessionKey !== 'string') return;
+    if (event?.success !== true || typeof sessionKey !== 'string' ||
+        (context?.agentId !== undefined && context.agentId !== agentId) ||
+        !sessionKey.startsWith('agent:' + agentId + ':')) return;
     const queue = pending.get(sessionKey);
     if (!queue?.length) return;
 
