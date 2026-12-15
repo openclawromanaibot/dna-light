@@ -101,6 +101,10 @@ const parseInstruction = response => {
     return { ok: false, reason: 'instruction-contains-control-characters' };
   }
 
+  if (FORBIDDEN_INSTRUCTION_PATTERNS.some(pattern => pattern.test(instruction))) {
+    return { ok: false, reason: 'instruction-violates-policy-boundary' };
+  }
+
   return instruction
     ? { ok: true, value: instruction }
     : { ok: false, reason: 'no-actionable-instruction' };
