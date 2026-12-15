@@ -4,6 +4,8 @@ const { isIncidentMessage } = require('./incident');
 const { runIncident } = require('./runtime');
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const MAX_SEEN_MESSAGES = 500;
+const BRIDGE_UNAVAILABLE = 'owner-gated-l2-mutation-bridge-unavailable';
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const messageText = value => {
@@ -19,8 +21,20 @@ const matchingUserMessageIndex = (messages, content) =>
       isRecord(message) && message.role === 'user' && messageText(message.content) === content)
     : -1;
 
-const boundedTurnLog = (messages, startIndex) =>
-  messages.slice(startIndex + 1).map(message => JSON.stringify(message)).join('\n').trim();
+// Relevant context: the turn immediately before the marked message (the
+// behaviour being reported) plus the agent's handling of the report. Older
+// history and the marked message itself are excluded; the core bounds length.
+const boundedTurnLog = (messages, markerIndex) => {
+  let start = markerIndex;
+  for (let index = markerIndex - 1; index >= 0; index -= 1) {
+    if (isRecord(messages[index]) && messages[index].role === 'user') {
+      start = index;
+      break;
+    }
+  }
+  return [...messages.slice(start, markerIndex), ...messages.slice(markerIndex + 1)]
+    .map(message => JSON.stringify(message)).join('\n').trim();
+};
 
 const sourceFrom = (event, context, agentId) => {
   const source = {
@@ -54,12 +68,19 @@ const ownerAllowed = (api, source) => {
 
 /**
  * OpenClaw event adapter.
- * Analysis is automatic; L2 activation intentionally fails closed until a
- * supported bridge into the existing DNA owner/review-gated executor exists.
+ * Detection, owner authentication and turn correlation are automatic. Until a
+ * supported bridge into the existing DNA owner/review-gated executor exists,
+ * the run stops at the activation preflight: no model call, no write.
  */
 function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date.now }) {
   const pending = new Map();
   const background = new Set();
+  // One analysis per source message: redelivered events are ignored.
+  const seen = new Set();
+  const remember = key => {
+    seen.add(key);
+    if (seen.size > MAX_SEEN_MESSAGES) seen.delete(seen.values().next().value);
+  };
 
   const prunePending = () => {
     for (const [key, queue] of pending) {
@@ -74,6 +95,10 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
     if (!isIncidentMessage(content)) return;
     const source = sourceFrom(event, context, agentId);
     if (!source || !ownerAllowed(api, source)) return;
+
+    const key = source.sessionKey + '\n' + source.messageId;
+    if (seen.has(key)) return;
+    remember(key);
 
     prunePending();
     const queue = pending.get(source.sessionKey) ?? [];
@@ -100,10 +125,10 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
         }
         return response.text;
       },
-      applyL2: async () => ({
-        ok: false,
-        reason: 'owner-gated-l2-mutation-bridge-unavailable',
-      }),
+      // No supported bridge into the reviewed, owner-authorized DNA L2
+      // lifecycle exists, so refuse before any model call is spent.
+      preflightL2: async () => ({ ok: false, reason: BRIDGE_UNAVAILABLE }),
+      applyL2: async () => ({ ok: false, reason: BRIDGE_UNAVAILABLE }),
     };
 
     const result = await analyze({ event: { content }, host });
@@ -119,12 +144,17 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
 
   const onAgentEnd = (event, context) => {
     const sessionKey = context?.sessionKey;
-    if (event?.success !== true || typeof sessionKey !== 'string' ||
+    if (typeof sessionKey !== 'string' ||
         (context?.agentId !== undefined && context.agentId !== agentId) ||
         !sessionKey.startsWith('agent:' + agentId + ':')) return;
 
     const queue = pending.get(sessionKey);
     if (!queue?.length) return;
+    if (event?.success !== true) {
+      // Keep the incident pending for a later successful turn, but make the skip visible.
+      api.logger?.info?.('dna-light incident waiting: turn did not complete successfully');
+      return;
+    }
     const index = queue.findIndex(item => matchingUserMessageIndex(event.messages, item.content) >= 0);
     if (index < 0) return;
 
@@ -134,7 +164,10 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
 
     const turnIndex = matchingUserMessageIndex(event.messages, item.content);
     const runtimeLog = boundedTurnLog(event.messages, turnIndex);
-    if (!runtimeLog) return;
+    if (!runtimeLog) {
+      api.logger?.info?.('dna-light incident skipped: no runtime context in the completed turn');
+      return;
+    }
 
     const task = processIncident(item, runtimeLog).catch(() => {
       api.logger?.warn?.('dna-light incident processing failed safely');

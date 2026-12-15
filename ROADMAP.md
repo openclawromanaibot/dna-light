@@ -12,22 +12,30 @@ A minimal incident-analysis loop that produces one bounded L2 instruction and ap
 - [x] Runtime-neutral orchestration contract and fail-closed sequencing.
 - [x] OpenClaw owner-message and current-turn event adapter.
 - [x] Focused tests for marker gating, owner allowlist, bounded context and fail-closed activation.
+- [x] Activation preflight before the model call, preceding-turn context, per-message duplicate suppression.
+- [ ] Owner decision: may one owner-marked incident produce a reviewed L2 skill proposal? (See "Confirmed activation blocker".)
+- [ ] Host change in `job-search-automation` admitting that incident to the existing proposal lifecycle (after the decision).
 - [ ] Supported bridge from DNA Light into the existing independently reviewed and owner-authorized L2 activation lifecycle.
 - [ ] Native VPS validation through Hermes (no GitHub Actions).
 - [ ] Live OpenClaw end-to-end validation after the authorized activation bridge exists.
 
 ## Confirmed activation blocker
 
-The installed OpenClaw 2026.11.3 contract was inspected and tested in an isolated synthetic profile in the existing project work. Direct agent-side `skill_workshop` mutation bypasses DNA review and owner authorization. The Gateway exposes no proposal-bound candidate-write operation. The post-write `skill_changed` hook is an observer, not a pre-commit gate. The existing DNA L2 executor requires an independently reviewed, exact-pinned proposal plus explicit owner activation.
+Re-verified 2026-12-15 against `job-search-automation` `dev` 010140d, the deployed dist `v0.6.2-dna-evolution-review-cb0d83e5`, and OpenClaw 2026.12.8.
 
-DNA Light therefore fails closed at activation. Do not add direct Workshop writes, shell/process escape, or another writer to work around this gap.
+- The only authorized automatic writer is `autoAcceptReviewedL2SkillProposal`. It requires a persisted proposal and a full semantic corpus review, an independent reviewer binding to the exact skill bytes, and an enabled `l2ActivationGrants` entry. A live grant exists: `l2-main-1`, covering `brief-communication` and `git-branch-workflow` for `claw`.
+- Proposals come only from `createPinnedProposalV2`. Its draft prompt requires at least two incidents.
+- A single owner-marked incident is advisory only, by design (PR #799). The owner's model consent of 2026-12-10 excludes acceptance, binding and activation.
+- There is therefore no authorized path from one owner incident to an L2 change. Faking a second incident, or writing proposal and review records outside the generator, would bypass the lifecycle. Direct `skill_workshop` writes, shell escapes, and a second writer remain excluded.
+
+Smallest unblocking step: an owner decision to admit one owner-authenticated, marked incident to the reviewed L2 proposal path with every other gate unchanged, followed by that change to `dna-evolution-review` (cross-reviewed and merged by another merger, then deployed). DNA Light then replaces its refusing `preflightL2`/`applyL2` with the hand-over.
 
 ## Validation snapshot
 
-At code/test HEAD `03ea9663dccb5280969b859a3ff2b205215e7bbc`:
-- Node 22.16.0 isolated local harness: focused adapter tests 2/2 passed (`node --test tests/openclaw-adapter.test.js`). The harness was reconstructed from the current core/adapter/test contract; this is not a full repository checkout run.
-- `node --check` passed for the adapter and ESM plugin entrypoint.
-- Full repository suite and native OpenClaw runtime validation: NOT RUN.
+At the PR head that carries this section, on Node 24.22.2 (the host's Node), in a full checkout:
+- `npm test`: 21/21 passed.
+- `node --check` and an ESM import of `openclaw/index.mjs` passed.
+- Native OpenClaw runtime validation: NOT RUN. The plugin is not installed, and installing it would add an observer that can only refuse.
 
 ## Acceptance
 

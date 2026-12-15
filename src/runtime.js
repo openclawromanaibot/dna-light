@@ -10,6 +10,7 @@ const { analyzeIncident, isIncidentMessage } = require('./incident');
  * @param {{event:unknown,host:{authenticateOwner:(event:unknown)=>Promise<unknown>|unknown,
  *   readRuntimeLog:(source:unknown)=>Promise<unknown>|unknown,
  *   complete:(request:unknown)=>Promise<unknown>,
+ *   preflightL2?:(identity:unknown)=>Promise<unknown>|unknown,
  *   applyL2:(instruction:string,identity:unknown)=>Promise<unknown>|unknown}}} input
  */
 async function runIncident(input) {
@@ -37,6 +38,22 @@ async function runIncident(input) {
   }
   if (!identity || typeof identity !== 'object' || identity.ok !== true || !identity.logRef) {
     return { ok: false, stage: 'authentication', reason: 'owner-authentication-refused' };
+  }
+
+  // Optional host preflight: when the authorized L2 lifecycle cannot accept an
+  // instruction, stop before reading logs or spending a model call.
+  if (host.preflightL2 !== undefined) {
+    let ready;
+    try {
+      ready = typeof host.preflightL2 === 'function' ? await host.preflightL2(identity) : null;
+    } catch {
+      ready = null;
+    }
+    if (!ready || typeof ready !== 'object' || ready.ok !== true) {
+      const reason = ready && typeof ready.reason === 'string' && /^[a-z0-9-]{1,80}$/.test(ready.reason)
+        ? ready.reason : 'host-executor-unavailable';
+      return { ok: false, stage: 'activation-preflight', reason };
+    }
   }
 
   let log;

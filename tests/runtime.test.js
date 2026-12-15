@@ -83,3 +83,34 @@ test('surfaces a host executor refusal without retrying or writing independently
   assert.equal(result.reason, 'host-executor-refused');
   assert.equal(writes, 1);
 });
+
+test('stops at the activation preflight before reading logs or calling the model', async () => {
+  for (const preflightL2 of [
+    async () => ({ ok: false, reason: 'owner-gated-l2-mutation-bridge-unavailable' }),
+    async () => { throw new Error('host failure'); },
+    async () => ({ ok: false, reason: 'Not A Safe Reason Code!' }),
+    'not-a-function',
+  ]) {
+    let calls = 0;
+    const result = await runIncident({ event, host: hostWith({
+      preflightL2,
+      readRuntimeLog: async () => { calls += 1; return 'log'; },
+      complete: async () => { calls += 1; return { instruction }; },
+      applyL2: async () => { calls += 1; return { ok: true }; },
+    }) });
+    assert.equal(result.ok, false);
+    assert.equal(result.stage, 'activation-preflight');
+    assert.match(result.reason, /^(owner-gated-l2-mutation-bridge-unavailable|host-executor-unavailable)$/);
+    assert.equal(calls, 0);
+  }
+});
+
+test('runs analysis and activation when the preflight confirms readiness', async () => {
+  let preflights = 0;
+  const result = await runIncident({ event, host: hostWith({
+    preflightL2: async identity => { preflights += 1; assert.equal(identity.ownerId, 'owner-1'); return { ok: true }; },
+  }) });
+  assert.equal(preflights, 1);
+  assert.equal(result.ok, true);
+  assert.equal(result.stage, 'completed');
+});
