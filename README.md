@@ -1,41 +1,34 @@
 # DNA Light
 
-A minimal incident-to-L2 improvement loop with a portable core and a thin OpenClaw adapter.
+A minimal incident-analysis core with a thin OpenClaw event adapter.
 
-## MVP flow
+## Flow
 
-1. Detect an explicit incident marker in an authenticated owner message.
-2. Capture only that message and the remaining messages from its current completed turn.
-3. Make one model call to generate a concise L2 instruction.
-4. Hand the instruction to the existing Skill Workshop tool in a hidden internal session event.
-5. Confirm the committed L2 update through OpenClaw's `skill_changed` hook.
+1. Detect an explicit incident marker in a direct owner message.
+2. Capture only that message and subsequent messages from its completed turn.
+3. Make one model call to generate a bounded L2 instruction.
+4. Pass the instruction to the host's authorized L2 executor.
 
 ## Core contract
 
-The core exposes `runIncident({ event, host })`. The host supplies owner authentication, the corresponding bounded runtime log, model completion, and the authorized L2 executor. The core owns sequencing and fail-closed behavior; it never writes files.
+The core exposes `runIncident({ event, host })`. The host supplies owner authentication, the corresponding bounded runtime log, model completion, and an authorized L2 executor. The core never reads or writes files.
 
-## OpenClaw adapter
+## OpenClaw adapter status
 
-The native plugin is declared in `openclaw.plugin.json` and loaded from `openclaw/index.mjs`. Configure `plugins.entries.dna-light.config.agentId` to the agent that owns the incident conversation.
+The adapter captures owner messages using `commands.ownerAllowFrom`, correlates the marker with the matching completed turn, and calls the existing host model API once.
 
-The adapter:
-- captures only direct messages from `commands.ownerAllowFrom`;
-- correlates the marked message with its own completed `agent_end` turn;
-- excludes all earlier conversation messages from the runtime log;
-- calls the host model API once for instruction generation;
-- delegates the update to the existing `skill_workshop` tool through an internal session event (a separate executor agent turn, not another analysis/review pass);
-- reports success only after a matching `skill_changed` event confirms the instruction was committed.
+**L2 activation is deliberately disabled.** The installed OpenClaw 2026.11.3 contract verified in the source project shows that direct `skill_workshop` mutations bypass DNA owner/review authorization. Its Gateway has no proposal-bound candidate-write API. The `skill_changed` hook fires after mutation and cannot authorize it. DNA Light therefore refuses activation rather than using an unsafe path.
 
-Internal event presentation and idempotency require OpenClaw **2026.12.11 or newer**. The package declares that compatibility floor. The target agent must have the existing `skill_workshop` tool available. If no relevant existing learned skill can be updated, the adapter fails closed and reports no successful activation.
+The existing DNA L2 activation lifecycle requires an independently reviewed, exact-pinned proposal and explicit owner authorization. A supported bridge from this minimal core into that lifecycle has not been verified. No shell/process escape, direct Workshop write, or duplicate writer is introduced.
 
 ## Boundaries
 
-- L2 only. No writes to L0, L1, source code, permissions, or runtime configuration.
+- L2 only; no L0/L1, source-code, permission, or runtime-configuration changes.
 - No full conversation history.
-- No duplicate file writer, backup system, or new authorization mechanism.
-- No proposal database, version registry, or new orchestrator.
+- No direct Skill Workshop mutation.
+- No proposal database, version registry, duplicate writer, or new orchestrator.
 - No GitHub Actions.
 
 ## Status
 
-Core, runtime-neutral orchestration, and the OpenClaw plugin adapter are implemented. The full Node test suite passes locally; native VPS validation and live OpenClaw runtime acceptance remain open in [ROADMAP.md](ROADMAP.md).
+Core analysis and event capture are implemented. Automated L2 activation remains blocked until a supported owner-gated mutation bridge is available. See [ROADMAP.md](ROADMAP.md).
