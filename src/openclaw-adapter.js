@@ -1,12 +1,10 @@
 'use strict';
 
-const crypto = require('node:crypto');
 const { isIncidentMessage } = require('./incident');
 const { runIncident } = require('./runtime');
 
 const INTERNAL_EVENT_MIN_VERSION = [2026, 12, 11];
 const PENDING_TTL_MS = 10 * 60 * 1000;
-const EXECUTOR_TIMEOUT_MS = 60_000;
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -84,20 +82,12 @@ const executorPrompt = instruction => [
   instruction,
 ].join('\n');
 
-const instructionInArtifact = (artifact, instruction, seen = new Set()) => {
-  if (typeof artifact === 'string') return artifact.includes(instruction);
-  if (!artifact || typeof artifact !== 'object' || seen.has(artifact)) return false;
-  seen.add(artifact);
-  return Object.values(artifact).some(value => instructionInArtifact(value, instruction, seen));
-};
-
 /**
  * OpenClaw adapter. It captures only the marked owner's current turn.
  * L2 changes are delegated to Skill Workshop and confirmed by skill_changed.
  */
 function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date.now }) {
   const pending = new Map();
-  const waiters = new Set();
   const background = new Set();
 
   const prunePending = () => {
@@ -120,18 +110,7 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
     pending.set(source.sessionKey, queue);
   };
 
-  const onSkillChanged = (event, context) => {
-    if (event?.source !== 'workshop' || event?.action !== 'updated' || context?.agentId !== agentId) return;
-    for (const waiter of waiters) {
-      if (instructionInArtifact(event.after, waiter.instruction)) waiter.resolve({
-        ok: true,
-        status: 'activated',
-        action: event.action,
-      });
-    }
-  };
-
-  const processIncident = async (item, runtimeLog, expectedTarget) => {
+  const processIncident = async (item, runtimeLog) => {
     const { source, content } = item;
     const logRef = 'turn:' + source.sessionKey + ':' + source.messageId;
     const host = {
@@ -220,8 +199,7 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
 
     const task = api.lifecycle.runInBackgroundContext(async () => {
       try {
-        const expectedTarget = await api.runtime.system.captureSessionEventTarget(agentId, sessionKey);
-        await processIncident(item, runtimeLog, expectedTarget);
+        await processIncident(item, runtimeLog);
       } catch {
         api.logger?.warn?.('dna-light incident processing failed safely');
       }
@@ -235,13 +213,11 @@ function createOpenClawAdapter({ api, agentId, analyze = runIncident, now = Date
   return {
     onMessageReceived,
     onAgentEnd,
-    onSkillChanged,
     waitForBackground: () => Promise.all([...background]),
   };
 }
 
 module.exports = {
   createOpenClawAdapter,
-  executorPrompt,
   supportsInternalEvents,
 };
