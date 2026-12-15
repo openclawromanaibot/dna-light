@@ -1,0 +1,23 @@
+{
+  "id": "dna-light",
+  "name": "DNA Light",
+  "description": "Minimal incident-to-L2 improvement loop for OpenClaw",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "agentId"
+    ],
+    "properties": {
+      "agentId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[A-Za-z0-9._:-]{1,100}$"
+      }
+    }
+  }
+}

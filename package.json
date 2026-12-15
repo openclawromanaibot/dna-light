@@ -1,0 +1,18 @@
+{
+  "name": "dna-light",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Minimal runtime-independent incident-to-L2 improvement loop",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "openclaw": {
+    "extensions": [
+      "./openclaw/index.mjs"
+    ]
+  }
+}
