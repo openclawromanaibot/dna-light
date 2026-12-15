@@ -48,12 +48,17 @@ const sourceFrom = (event, context, agentId) => {
     conversationId: context?.conversationId,
     messageId: context?.messageId ?? event?.messageId,
     sessionKey: context?.sessionKey,
+    accountId: context?.accountId,
   };
   if (context?.agentId !== undefined && context.agentId !== agentId) return null;
-  if (typeof source.channelId !== 'string' || typeof source.senderId !== 'string' ||
-      typeof source.messageId !== 'string' || typeof source.sessionKey !== 'string') return null;
+  if (typeof source.channelId !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(source.channelId) ||
+      typeof source.senderId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(source.senderId) ||
+      typeof source.messageId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(source.messageId) ||
+      typeof source.sessionKey !== 'string') return null;
   if (source.conversationId !== source.channelId + ':' + source.senderId) return null;
   if (!source.sessionKey.startsWith('agent:' + agentId + ':')) return null;
+  if (source.accountId !== undefined &&
+      (typeof source.accountId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(source.accountId))) return null;
   return source;
 };
 
@@ -79,12 +84,11 @@ const executorPrompt = instruction => [
   instruction,
 ].join('\n');
 
-const instructionInArtifact = (artifact, instruction) => {
-  try {
-    return JSON.stringify(artifact ?? {}).includes(instruction);
-  } catch {
-    return false;
-  }
+const instructionInArtifact = (artifact, instruction, seen = new Set()) => {
+  if (typeof artifact === 'string') return artifact.includes(instruction);
+  if (!artifact || typeof artifact !== 'object' || seen.has(artifact)) return false;
+  seen.add(artifact);
+  return Object.values(artifact).some(value => instructionInArtifact(value, instruction, seen));
 };
 
 /**
