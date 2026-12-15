@@ -16,7 +16,7 @@ test('appends once and preserves a backup', t => {
 
   const result = appendL2Instruction({
     root,
-    relativePath: 'L2.md',
+    relativePath: 'skills/example/SKILL.md',
     instruction: 'Use a bounded retry policy.',
   });
 
@@ -43,5 +43,6 @@ test('does not append a duplicate instruction', t => {
 test('rejects traversal and non-Markdown targets', () => {
   const base = { root: '/tmp', instruction: 'Use a bounded retry policy.' };
   assert.equal(appendL2Instruction({ ...base, relativePath: '../L2.md' }).ok, false);
-  assert.equal(appendL2Instruction({ ...base, relativePath: 'L2.json' }).ok, false);
+  assert.equal(appendL2Instruction({ ...base, relativePath: 'L2.md' }).ok, false);
+  assert.equal(appendL2Instruction({ ...base, relativePath: 'skills/example/L0.md' }).ok, false);
 });
