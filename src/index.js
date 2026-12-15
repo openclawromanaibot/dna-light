@@ -1,3 +1,6 @@
 'use strict';
 
-module.exports = require('./incident');
+module.exports = {
+  ...require('./incident'),
+  ...require('./runtime'),
+};
