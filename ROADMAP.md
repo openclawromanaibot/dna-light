@@ -2,7 +2,7 @@
 
 ## Goal
 
-A working, minimal loop that turns an explicitly marked owner incident into one concise L2 instruction and applies it through the existing authorized runtime mechanism.
+A minimal incident-analysis loop that produces one bounded L2 instruction and applies it only through an existing, owner-authorized executor.
 
 ## Stages
 
@@ -10,18 +10,18 @@ A working, minimal loop that turns an explicitly marked owner incident into one 
 - [x] Core incident marker detection and bounded message/log prompt.
 - [x] One-call instruction generation with strict output validation.
 - [x] Runtime-neutral orchestration contract and fail-closed sequencing.
-- [x] OpenClaw plugin adapter: owner allowlist, current-turn log capture, host model API, internal event handoff, and committed Skill Workshop confirmation.
-- [x] Focused unit tests for core and runtime orchestration.
-- [x] Full Node test suite: 17/17 passed on Node 22.16.0 at the current PR head.
-- [ ] Native validation through Hermes on the VPS (no GitHub Actions).
-- [ ] End-to-end validation in the target OpenClaw runtime.
+- [x] OpenClaw owner-message and current-turn event adapter.
+- [x] Focused tests for marker gating, owner allowlist, bounded context and fail-closed activation.
+- [ ] Supported bridge from DNA Light into the existing independently reviewed and owner-authorized L2 activation lifecycle.
+- [ ] Native VPS validation through Hermes (no GitHub Actions).
+- [ ] Live OpenClaw end-to-end validation after the authorized activation bridge exists.
 
-## Out of scope
+## Confirmed activation blocker
 
-Full session history, multiple model analysis calls, proposal storage, approval lifecycle, version registry, new orchestration, L0/L1/code mutation, and a duplicate L2 file writer.
+The installed OpenClaw 2026.11.3 contract was inspected and tested in an isolated synthetic profile in the existing project work. Direct agent-side `skill_workshop` mutation bypasses DNA review and owner authorization. The Gateway exposes no proposal-bound candidate-write operation. The post-write `skill_changed` hook is an observer, not a pre-commit gate. The existing DNA L2 executor requires an independently reviewed, exact-pinned proposal plus explicit owner activation.
+
+DNA Light therefore fails closed at activation. Do not add direct Workshop writes, shell/process escape, or another writer to work around this gap.
 
 ## Acceptance
 
-A marked direct owner message and only its corresponding completed-turn messages produce one bounded L2 instruction through exactly one analysis model call. The existing Skill Workshop executor applies the instruction to one relevant existing learned skill. Success is reported only after the host confirms the committed skill update. Unmarked messages, unauthenticated messages, unavailable logs, invalid model output, unavailable executor capability, or an unconfirmed update cause no successful activation.
-
-Runtime integration is not considered complete until verified in the actual target runtime.
+A marked direct owner message and only its corresponding completed-turn messages produce one bounded L2 instruction through exactly one analysis model call. Activation remains unsuccessful unless a supported host bridge rechecks the existing DNA review, owner authorization, target identity and base digest under the native mutation lock. Unsupported runtime, stale pins, unavailable authorization or absent bridge must cause zero writes.
