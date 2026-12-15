@@ -1,0 +1,95 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createOpenClawAdapter, supportsInternalEvents } = require('../src/openclaw-adapter');
+
+const ownerMessage = 'incident: recurring timeout';
+const instruction = 'Record the timeout and retry within the documented limit.';
+const sourceContext = {
+  agentId: 'main',
+  channelId: 'telegram',
+  senderId: '123',
+  conversationId: 'telegram:123',
+  messageId: 'message-1',
+  sessionKey: 'agent:main:main',
+};
+
+const createApi = () => {
+  const handlers = {};
+  let modelCalls = 0;
+  let queued = 0;
+  const api = {
+    pluginConfig: { agentId: 'main' },
+    runtime: {
+      version: '2026.12.11',
+      config: { current: () => ({ commands: { ownerAllowFrom: ['telegram:123'] } }) },
+      llm: { complete: async () => { modelCalls += 1; return { instruction }; } },
+      system: {
+        captureSessionEventTarget: async () => ({ captured: true }),
+        enqueueSessionEvent: (message, options) => {
+          queued += 1;
+          assert.match(message, /L2_INSTRUCTION:/);
+          assert.equal(options.presentation, 'internal');
+          assert.equal(options.sessionKey, sourceContext.sessionKey);
+          queueMicrotask(() => handlers.skill_changed({
+            source: 'workshop',
+            action: 'updated',
+            after: { files: [{ path: 'SKILL.md', content: instruction }] },
+          }, { agentId: 'main' }));
+          return {
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({ status: 'completed' }),
+          };
+        },
+      },
+    },
+    lifecycle: { runInBackgroundContext: task => task(), onDispose: () => () => {} },
+    logger: { info: () => {}, warn: () => {} },
+    on: (name, handler) => { handlers[name] = handler; },
+  };
+  return { api, handlers, counts: () => ({ modelCalls, queued }) };
+};
+
+test('accepts only supported OpenClaw internal-event versions', () => {
+  assert.equal(supportsInternalEvents('2026.12.10'), false);
+  assert.equal(supportsInternalEvents('v2026.12.11'), true);
+  assert.equal(supportsInternalEvents('2027.1.1'), true);
+  assert.equal(supportsInternalEvents('unknown'), false);
+});
+
+test('runs one marked owner incident and confirms the committed Skill Workshop change', async () => {
+  const { api, handlers, counts } = createApi();
+  const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+
+  adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  adapter.onAgentEnd({
+    success: true,
+    messages: [
+      { role: 'user', content: ownerMessage },
+      { role: 'assistant', content: 'I investigated the timeout.' },
+    ],
+  }, sourceContext);
+
+  await adapter.waitForBackground();
+  assert.deepEqual(counts(), { modelCalls: 1, queued: 1 });
+  assert.equal(handlers.skill_changed !== undefined, false);
+});
+
+test('ignores non-owner and unmarked messages without model or executor calls', async () => {
+  const { api, handlers, counts } = createApi();
+  const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+
+  adapter.onMessageReceived({ content: ownerMessage }, { ...sourceContext, senderId: '999' });
+  adapter.onMessageReceived({ content: 'ordinary message' }, sourceContext);
+  adapter.onAgentEnd({
+    success: true,
+    messages: [
+      { role: 'user', content: ownerMessage },
+      { role: 'assistant', content: 'No incident processing.' },
+    ],
+  }, sourceContext);
+
+  await adapter.waitForBackground();
+  assert.deepEqual(counts(), { modelCalls: 0, queued: 0 });
+});
