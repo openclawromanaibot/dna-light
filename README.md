@@ -1,34 +1,41 @@
 # DNA Light
 
-A minimal, runtime-independent incident-to-L2 improvement loop for AI agents.
+A minimal incident-to-L2 improvement loop with a portable core and a thin OpenClaw adapter.
 
 ## MVP flow
 
-1. Detect an explicit incident marker in the incoming message.
-2. Authenticate the owner through the host runtime.
-3. Resolve only the corresponding runtime log.
-4. Make one model call to produce a concise proposed L2 instruction.
-5. Pass the instruction to the host's existing authorized L2 executor.
+1. Detect an explicit incident marker in an authenticated owner message.
+2. Capture only that message and the remaining messages from its current completed turn.
+3. Make one model call to generate a concise L2 instruction.
+4. Hand the instruction to the existing Skill Workshop tool in a hidden internal session event.
+5. Confirm the committed L2 update through OpenClaw's `skill_changed` hook.
 
-## Runtime contract
+## Core contract
 
-The core exposes `runIncident({ event, host })`. The host supplies four capabilities:
-- `authenticateOwner(event)` — validate the sender against live host identity/owner configuration and return an opaque `logRef`.
-- `readRuntimeLog(logRef)` — return only the log corresponding to that authenticated message.
-- `complete(request)` — call the host's existing model API.
-- `applyL2(instruction, identity)` — invoke the host's existing authorized L2 executor.
+The core exposes `runIncident({ event, host })`. The host supplies owner authentication, the corresponding bounded runtime log, model completion, and the authorized L2 executor. The core owns sequencing and fail-closed behavior; it never writes files.
 
-The core owns the sequence and fail-closed behavior. It does not implement authentication, log discovery, model credentials, file writes, backups, or authorization. The executor must independently enforce its existing authorization and recovery rules.
+## OpenClaw adapter
+
+The native plugin is declared in `openclaw.plugin.json` and loaded from `openclaw/index.mjs`. Configure `plugins.entries.dna-light.config.agentId` to the agent that owns the incident conversation.
+
+The adapter:
+- captures only direct messages from `commands.ownerAllowFrom`;
+- correlates the marked message with its own completed `agent_end` turn;
+- excludes all earlier conversation messages from the runtime log;
+- calls the host model API once for instruction generation;
+- delegates the update to the existing `skill_workshop` tool through an internal session event;
+- reports success only after a matching `skill_changed` event confirms the instruction was committed.
+
+Internal event presentation and idempotency require OpenClaw **2026.12.11 or newer**. The package declares that compatibility floor. The target agent must have the existing `skill_workshop` tool available. If no relevant existing learned skill can be updated, the adapter fails closed and reports no successful activation.
 
 ## Boundaries
 
-- L2 only. No writes to L0, L1, arbitrary code, or runtime configuration.
+- L2 only. No writes to L0, L1, source code, permissions, or runtime configuration.
 - No full conversation history.
-- No multi-stage model review or proposal approval workflow.
-- No proposal database, operation store, version registry, or new orchestrator.
-- Runtime-specific message authentication, log retrieval, model access, and executor wiring belong in thin adapters.
-- The core must not receive secrets or unrelated user data.
+- No duplicate file writer, backup system, or new authorization mechanism.
+- No proposal database, version registry, or new orchestrator.
+- No GitHub Actions.
 
 ## Status
 
-Core incident analysis and runtime-neutral orchestration are implemented with focused unit tests. The actual OpenClaw adapter, native VPS validation, and live end-to-end acceptance remain open in [ROADMAP.md](ROADMAP.md). GitHub Actions is not used.
+Core, runtime-neutral orchestration, and the OpenClaw plugin adapter are implemented. Unit tests and live OpenClaw runtime validation are tracked in [ROADMAP.md](ROADMAP.md).
