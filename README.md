@@ -15,7 +15,7 @@ The core exposes `runIncident({ event, host })`. The host supplies owner authent
 
 ## OpenClaw adapter status
 
-The adapter captures owner messages using `commands.ownerAllowFrom`, correlates the marker with the matching completed turn, and calls the existing host model API once.
+The adapter captures owner messages using `commands.ownerAllowFrom`, correlates the marker with the matching completed turn, and calls the existing host model API once. Because it reads the completed turn, enable conversation access for this trusted plugin with `plugins.entries.dna-light.hooks.allowConversationAccess: true`.
 
 **L2 activation is deliberately disabled.** The installed OpenClaw 2026.11.3 contract verified in the source project shows that direct `skill_workshop` mutations bypass DNA owner/review authorization. Its Gateway has no proposal-bound candidate-write API. The `skill_changed` hook fires after mutation and cannot authorize it. DNA Light therefore refuses activation rather than using an unsafe path.
 
