@@ -77,7 +77,8 @@ async function runIncident(input) {
     if (!activation || typeof activation !== 'object' || activation.ok !== true) {
       const reason = activation && typeof activation.reason === 'string' &&
         /^[a-z0-9-]{1,80}$/.test(activation.reason) ? activation.reason : 'host-executor-refused';
-      return { ok: false, stage: 'activation', reason, analysis: analysis.value };
+      return { ok: false, stage: 'activation', reason, analysis: analysis.value,
+        ...(activation && typeof activation === 'object' ? { activation } : {}) };
     }
     return { ok: true, stage: 'completed', instruction: analysis.value, activation };
   } catch {

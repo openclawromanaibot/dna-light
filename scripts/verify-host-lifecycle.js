@@ -62,6 +62,7 @@ const makeConfig = overrides => ({
 
 let config = makeConfig({});
 const calls = { llm: 0, semantic: 0, independent: 0 };
+const notices = [];
 let reviewerDecision = 'approved';
 
 const api = {
@@ -96,6 +97,15 @@ const api = {
           candidateSha256: candidate.candidateSha256, decision: reviewerDecision }) };
       },
     },
+    // Simulated session-notice API: records what would be delivered to the owner chat.
+    system: {
+      captureSessionGeneration: async ({ agentId, sessionKey }) =>
+        ({ agentId, sessionKey, sessionId: 'verify-session', lifecycleRevision: null }),
+      postSessionNotice: async params => {
+        notices.push(params);
+        return { status: 'posted', delivered: true };
+      },
+    },
   },
   logger: { info: line => logs.push(line), warn: line => logs.push(line) },
 };
@@ -119,7 +129,8 @@ const report = async (text, sessionContext = {}) => {
     { role: 'assistant', content: 'Understood.' },
   ] }, context);
   await adapter.waitForBackground();
-  return JSON.parse(logs[logs.length - 1].replace('dna-light incident run: ', ''));
+  const runs = logs.filter(line => line.startsWith('dna-light incident run: '));
+  return JSON.parse(runs[runs.length - 1].replace('dna-light incident run: ', ''));
 };
 
 (async () => {
@@ -129,6 +140,7 @@ const report = async (text, sessionContext = {}) => {
     .catch(() => null);
   assert.equal(logs.length, before);
   assert.equal(calls.llm, 0);
+  assert.equal(notices.length, 0);
 
   // 2. First owner incident: one model call, recorded, no skill change.
   const first = await report('incident: the reply format was wrong again');
@@ -136,6 +148,9 @@ const report = async (text, sessionContext = {}) => {
   assert.equal(first.status, 'recorded-awaiting-recurrence');
   assert.equal(calls.llm, 1);
   assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].notice.text, /инцидент записан/);
+  assert.deepEqual(notices[0].deliver, {});
 
   // 3. Same problem again: proposal through the host lifecycle, auto-accepted under the grant.
   const second = await report('инцидент: опять неправильный формат ответа');
@@ -146,6 +161,9 @@ const report = async (text, sessionContext = {}) => {
   assert.equal(calls.llm, 2);
   assert.ok(calls.semantic >= 1);
   assert.equal(calls.independent, 1);
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].notice.text, /правило добавлено в навык /);
+  assert.ok(notices[1].notice.text.includes(second.proposalId));
 
   const proposals = path.join(root, 'state', 'dna-evolution-proposals');
   const proposal = JSON.parse(fs.readFileSync(path.join(proposals, second.proposalId + '.json'), 'utf8'));
@@ -167,6 +185,7 @@ const report = async (text, sessionContext = {}) => {
   await adapter.waitForBackground();
   assert.deepEqual(calls, callsBefore);
   assert.equal(fs.readFileSync(skillFile, 'utf8'), installed);
+  assert.equal(notices.length, 2);
 
   // 5. Settled incidents never regroup; a third, unrelated incident is only recorded.
   const third = await report('incident: UNRELATED greeting problem');
@@ -178,6 +197,8 @@ const report = async (text, sessionContext = {}) => {
   const fourth = await report('incident: UNRELATED greeting problem again');
   assert.equal(fourth.ok, false);
   assert.equal(fs.readFileSync(skillFile, 'utf8'), installed);
+  assert.match(notices.at(-1).notice.text, /правило не внедрено/);
+  assert.match(notices.at(-1).notice.text, /закрыты/);
   reviewerDecision = 'approved';
 
   // 7. Grant disabled: lifecycle refuses before any model call.
@@ -186,6 +207,7 @@ const report = async (text, sessionContext = {}) => {
   const fifth = await report('incident: something else');
   assert.equal(fifth.stage, 'activation-preflight');
   assert.equal(fifth.reason, 'no-granted-l2-skill');
+  assert.match(notices.at(-1).notice.text, /no-granted-l2-skill\)?\. Модель не вызывалась/);
   assert.equal(calls.llm, llmBefore);
 
   // 8. Owner-incident processing switched off: refuses before any model call.
@@ -194,9 +216,10 @@ const report = async (text, sessionContext = {}) => {
   assert.equal(sixth.reason, 'owner-incident-processing-not-enabled');
   assert.equal(calls.llm, llmBefore);
 
+  if (process.env.SHOW_NOTICES) notices.forEach(n => console.log("--- " + n.notice.text));
   console.log(JSON.stringify({
     result: 'PASS', workspace: base, proposalId: second.proposalId, proposalFiles: history.length,
-    calls, budgetUsed, l0Sha: live.l0Sha,
+    calls, budgetUsed, notices: notices.length, l0Sha: live.l0Sha,
   }));
 })().catch(error => {
   console.error('FAIL', error && error.stack || error);

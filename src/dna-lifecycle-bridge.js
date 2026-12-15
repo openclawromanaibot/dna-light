@@ -26,6 +26,9 @@ const COMMIT = /^[a-f0-9]{40}$/;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fail = reason => ({ ok: false, reason });
+// Failures that leave the incident pair open for a later recurrence.
+const RETRYABLE_REASONS = Object.freeze(['model-unavailable', 'execution-failed', 'authorization-revoked',
+  'lifecycle-failed']);
 
 /** Load the exported lifecycle functions from the installed host plugin. */
 function loadLifecycle(pluginRoot) {
@@ -269,7 +272,7 @@ function createDnaLifecycleBridge({ api, agentId, env = process.env, now = Date.
         beforePersist: async () => resolveHost().ok && ownerStillAllowed(),
       });
       if (!created.ok) return { ...fail(created.reasonCode || 'proposal-refused'), proposalId, retryable:
-        ['model-unavailable', 'execution-failed', 'authorization-revoked'].includes(created.reasonCode) };
+        RETRYABLE_REASONS.includes(created.reasonCode) };
     }
 
     const current = resolveHost();
@@ -343,4 +346,4 @@ function createDnaLifecycleBridge({ api, agentId, env = process.env, now = Date.
   return { preflight, apply, beforeProviderCall };
 }
 
-module.exports = { createDnaLifecycleBridge, loadLifecycle, appendRule, hostPluginRoot };
+module.exports = { createDnaLifecycleBridge, loadLifecycle, appendRule, hostPluginRoot, RETRYABLE_REASONS };

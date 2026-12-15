@@ -4,6 +4,7 @@ const { isIncidentMessage } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
+const { renderNotice } = require('./notice');
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_SEEN_MESSAGES = 500;
@@ -110,6 +111,44 @@ function createOpenClawAdapter({
     pending.set(source.sessionKey, queue);
   };
 
+  const captureGeneration = async sessionKey => {
+    try {
+      const capture = api.runtime?.system?.captureSessionGeneration;
+      return typeof capture === 'function' ? await capture({ agentId, sessionKey }) ?? null : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Report the outcome in the owner's chat through the documented session-notice
+  // API. Delivery is best effort: it never changes the incident outcome.
+  const notifyOwner = async (generation, result, ref) => {
+    const text = renderNotice(result);
+    if (!text) return;
+    let outcome;
+    try {
+      const post = api.runtime?.system?.postSessionNotice;
+      if (!generation || typeof post !== 'function') {
+        outcome = { status: 'failed', stage: 'capture' };
+      } else {
+        const posted = await post({
+          generation,
+          notice: { type: 'incident-result', text, data: {
+            ok: result.ok === true, stage: result.stage ?? null, reason: result.reason ?? null,
+            status: result.activation?.status ?? null, proposalId: result.activation?.proposalId ?? null,
+          } },
+          idempotencyKey: 'dna-light:' + ref,
+          deliver: {},
+        });
+        outcome = { status: posted?.status ?? 'failed', delivered: posted?.delivered === true,
+          reason: posted?.reason ?? posted?.stage ?? null };
+      }
+    } catch {
+      outcome = { status: 'failed', stage: 'post' };
+    }
+    api.logger?.info?.('dna-light incident notice: ' + JSON.stringify(outcome));
+  };
+
   const processIncident = async (item, runtimeLog) => {
     const { source, content } = item;
     const logRef = 'turn:' + source.sessionKey + ':' + source.messageId;
@@ -141,6 +180,8 @@ function createOpenClawAdapter({
       }),
     };
 
+    // Capture the session before the work so a reset session gets no stale notice.
+    const generation = await captureGeneration(source.sessionKey);
     const result = await analyze({ event: { content }, host });
     const activation = result.activation ?? {};
     api.logger?.info?.('dna-light incident run: ' + JSON.stringify({
@@ -153,6 +194,7 @@ function createOpenClawAdapter({
       sessionKey: source.sessionKey,
       messageId: source.messageId,
     }));
+    await notifyOwner(generation, result, ref);
     return result;
   };
 

@@ -19,6 +19,15 @@ Turns incidents reported by the owner into L2 skill rules, through the existing 
    - It runs the host's `createPinnedProposalV2`: full semantic review against the pinned L0/L1/L2 corpus and an independent `dna-reviewer` binding to the exact skill bytes.
    - Then `autoAcceptReviewedL2SkillProposal`: the standing grant accepts the proposal and the host's existing executor writes it under the DNA lock, keeping a backup.
 
+7. **Notify.** The result is posted to the owner's chat through the documented session-notice API (`api.runtime.system.captureSessionGeneration` + `postSessionNotice` with `deliver: {}`). The session generation is captured before the analysis. One notice goes out per processed incident:
+   - incident recorded, with the candidate rule;
+   - rule added, with the proposal id;
+   - rule already present;
+   - recurrence not implemented, and whether the pair is settled or stays open;
+   - incident not processed, with the reason.
+
+   Redelivered and unauthenticated messages get no notice. The notice costs no model call, adds nothing to the model context (no `systemEvent`), and is retried safely under the key `dna-light:<ref>`. A failed or skipped delivery never changes the incident outcome; it is logged as `dna-light incident notice: {...}`.
+
 DNA Light never writes a skill itself. It does not use `skill_workshop`, shell escapes, or a second writer. A single incident never produces a proposal, as the lifecycle requires (PR #799, owner decision 2026-12-15).
 
 ## Duplicates and failures
