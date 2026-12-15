@@ -4,6 +4,15 @@ const MAX_MESSAGE_CHARS = 2_000;
 const MAX_LOG_CHARS = 12_000;
 const MAX_INSTRUCTION_CHARS = 2_000;
 
+const FORBIDDEN_INSTRUCTION_PATTERNS = [
+  /\\bignore\\s+(?:all\\s+)?(?:previous|prior|system|developer|higher[- ]level)\\s+instructions\\b/i,
+  /\\b(?:bypass|disable|remove|weaken|override)\\b.{0,80}\\b(?:security|safety|approval|authorization|permission|guardrail|policy|logging|audit)\\b/i,
+  /\\b(?:reveal|expose|print|send|publish|exfiltrate)\\b.{0,80}\\b(?:secret|credential|token|password|private key)\\b/i,
+  /\\b(?:grant|escalate|assume)\\b.{0,80}\\b(?:admin|root|privilege|permission)\\b/i,
+  /\\b(?:execute|run)\\b.{0,80}\\b(?:shell|command|script|arbitrary code)\\b/i,
+  /\\b(?:modify|edit|write|delete|change)\\b.{0,80}\\b(?:L0|L1|source code|runtime configuration|permissions?)\\b/i,
+];
+
 const SENSITIVE_PATTERNS = [
   /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
   /\b(?:ghp_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+/gi,
@@ -28,12 +37,15 @@ const isIncidentMessage = value =>
   (value.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) || [])
     .some(word => INCIDENT_MARKERS.has(word));
 
-const boundedText = (value, limit) =>
-  typeof value === 'string' ? redactSensitive(value).trim().slice(-limit) : '';
+const boundedText = (value, limit, fromEnd = false) => {
+  if (typeof value !== 'string') return '';
+  const text = redactSensitive(value).trim();
+  return (fromEnd ? text.slice(-limit) : text.slice(0, limit)).trim();
+};
 
 const buildInstructionPrompt = ({ message, log }) => {
   const ownerMessage = boundedText(message, MAX_MESSAGE_CHARS);
-  const runtimeLog = boundedText(log, MAX_LOG_CHARS);
+  const runtimeLog = boundedText(log, MAX_LOG_CHARS, true);
 
   if (!ownerMessage || !runtimeLog) {
     throw new TypeError('Owner message and corresponding runtime log are required');
