@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createEnforcement, enforcerConfig, parseReport } = require('../src/enforcement');
+const { createActions, enforcerConfig, parseReport } = require('../src/actions');
 
 const verdict = { verdict: 'rule-violated', summary: 'Claw guessed a cause.', cause: 'Ignored the skill.', facts: ['f1'],
   violated: { file: 'skills/hh-run-status/SKILL.md', quote: 'Read the stage from state, never from the scripts.' } };
@@ -13,7 +13,7 @@ const verdict = { verdict: 'rule-violated', summary: 'Claw guessed a cause.', ca
 const setup = runOpenCode => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dna-light-enf-'));
   const runs = [];
-  const enforcement = createEnforcement({
+  const enforcement = createActions({
     agentId: 'main', homeDir: root, storeDir: () => path.join(root, 'state', 'dna-light'),
     runOpenCode: async input => { runs.push(input); return runOpenCode(input); },
   });
@@ -34,7 +34,7 @@ test('a plan waits for the owner; execution runs OpenCode once with full rights 
     const result = await enforcement.execute(id);
     assert.equal(result.plan.status, 'done');
     assert.equal(result.plan.report.summary, 'Added a guard.');
-    assert.equal(result.backupDir, path.join(root, '.openclaw', 'backups', 'dna-enforcement', id));
+    assert.equal(result.backupDir, path.join(root, '.openclaw', 'backups', 'dna-actions', id));
     assert.equal(runs.length, 1);
     assert.equal(runs[0].auto, true);
     assert.match(runs[0].task, /Read the stage from state, never from the scripts\./);
@@ -54,7 +54,7 @@ test('failures are recorded; unknown plans and parallel runs are refused', async
     assert.equal((await enforcement.execute('ffffffff')).reason, 'unknown-plan');
     const first = enforcement.execute(id);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal((await enforcement.execute(other)).reason, 'enforcement-busy');
+    assert.equal((await enforcement.execute(other)).reason, 'action-busy');
     release({ ok: false, reason: 'opencode-timeout' });
     const result = await first;
     assert.deepEqual([result.plan.status, result.plan.reason], ['failed', 'opencode-timeout']);
@@ -68,4 +68,22 @@ test('enforcer policy and report parsing', () => {
   assert.equal(permission.edit['C:\\ws\\AGENTS.md'], 'deny');
   assert.equal(parseReport('nothing').ok, false);
   assert.equal(parseReport(JSON.stringify({ ...report, done: false })).value.done, false);
+});
+
+test('a defect becomes a fix plan whose task verifies the cause and fixes code only through a pull request', async () => {
+  const { runs, enforcement, cleanup } = setup(async () => ({ ok: true, text: JSON.stringify({ ...report, pr: 'https://github.com/o/r/pull/9' }) }));
+  try {
+    const defect = { verdict: 'defect', summary: 'Button press was not recorded.', cause: 'Hook not loaded.', facts: [],
+      action: 'Загрузить хуки ревью.', violated: null };
+    const { id, kind } = enforcement.propose({ verdict: defect, ref: 'd'.repeat(64) });
+    assert.equal(kind, 'fix');
+    const result = await enforcement.execute(id);
+    assert.equal(result.plan.report.pr, 'https://github.com/o/r/pull/9');
+    assert.match(runs[0].task, /# Fix a defect/);
+    assert.match(runs[0].task, /Verify the cause on the live host first/);
+    assert.match(runs[0].task, /Never merge it\./);
+    assert.match(runs[0].task, /Suggested action: Загрузить хуки ревью\./);
+    assert.match(runs[0].title, /^dna-fix-/);
+    assert.equal(parseReport(JSON.stringify({ ...report, pr: 'javascript:alert(1)' })).value.pr, '');
+  } finally { cleanup(); }
 });

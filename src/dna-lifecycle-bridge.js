@@ -124,8 +124,6 @@ function createDnaLifecycleBridge({ api, agentId, env = process.env, now = Date.
     const root = typeof env.OPENCLAW_WORKSPACE === 'string' ? env.OPENCLAW_WORKSPACE.trim() : '';
     if (!isRecord(binding) || binding.runtimeAgentId !== agentId || !root ||
         path.resolve(root) !== binding.workspace) return fail('dna-identity-binding-mismatch');
-    if (!isRecord(live.ownerIncidentAdvisory) || live.ownerIncidentAdvisory.enabled !== true ||
-        live.ownerIncidentAdvisory.agentId !== binding.agentId) return fail('owner-incident-processing-not-enabled');
     if (typeof live.l0Sha !== 'string' || !COMMIT.test(live.l0Sha)) return fail('l0-pin-unavailable');
     let lifecycle;
     try { lifecycle = load(pluginRoot); } catch { return fail('dna-lifecycle-unavailable'); }

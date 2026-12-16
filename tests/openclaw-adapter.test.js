@@ -254,44 +254,44 @@ test('sends no notice when the session generation cannot be captured', async () 
   assert.match(logs.at(-1), /"status":"failed","stage":"capture"/);
 });
 
-const fakeEnforcement = () => {
-  const plans = new Map([['abcd1234', { id: 'abcd1234', status: 'awaiting-owner', quote: 'q' }]]);
+const fakeActions = () => {
+  const plans = new Map([['abcd1234', { id: 'abcd1234', kind: 'fix', status: 'awaiting-owner', quote: '' }]]);
   const executed = [];
   return {
     executed,
-    propose: () => ({ ok: true, id: 'abcd1234' }),
+    propose: ({ verdict }) => ({ ok: true, id: 'abcd1234', kind: verdict.verdict === 'defect' ? 'fix' : 'enforce' }),
     get: id => plans.get(id) ?? null,
     execute: async id => {
       executed.push(id);
-      return { ok: true, backupDir: 'B', plan: { status: 'done', quote: 'q', report: { done: true, summary: 'Guard added.',
+      return { ok: true, backupDir: 'B', plan: { status: 'done', kind: 'fix', quote: '', report: { done: true, summary: 'Хуки загружены.', pr: '',
         changes: [], backups: [], rollback: 'Undo.', verification: 'Checked.' } } };
     },
   };
 };
 const ownerCommand = args => ({ channel: 'telegram', senderId: '123', senderIsOwner: true, args, sessionKey: 'agent:main:main' });
 
-test('/dnaenforce: owner only, known plan only, then OpenCode runs and the report is posted', async () => {
+test('/dnafix: owner only, known plan only, then OpenCode runs and the report is posted', async () => {
   const { api, logs } = createApi();
   const { posts } = withNoticeApi(api);
-  const enforcement = fakeEnforcement();
-  const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge: {}, enforcement });
+  const enforcement = fakeActions();
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge: {}, actions: enforcement });
 
-  assert.match((await adapter.onEnforceCommand({ ...ownerCommand('abcd1234'), senderId: '999' })).text, /только владельцу/);
-  assert.match((await adapter.onEnforceCommand({ ...ownerCommand('abcd1234'), senderIsOwner: false })).text, /только владельцу/);
-  assert.match((await adapter.onEnforceCommand(ownerCommand('zz'))).text, /Использование/);
-  assert.match((await adapter.onEnforceCommand(ownerCommand('ffffffff'))).text, /не найден/);
+  assert.match((await adapter.onFixCommand({ ...ownerCommand('abcd1234'), senderId: '999' })).text, /только владельцу/);
+  assert.match((await adapter.onFixCommand({ ...ownerCommand('abcd1234'), senderIsOwner: false })).text, /только владельцу/);
+  assert.match((await adapter.onFixCommand(ownerCommand('zz'))).text, /Использование/);
+  assert.match((await adapter.onFixCommand(ownerCommand('ffffffff'))).text, /не найден/);
   assert.deepEqual(enforcement.executed, []);
 
-  assert.match((await adapter.onEnforceCommand(ownerCommand('abcd1234'))).text, /Запускаю принуждение abcd1234/);
+  assert.match((await adapter.onFixCommand(ownerCommand('abcd1234'))).text, /Запускаю исправление abcd1234/);
   await adapter.waitForBackground();
   assert.deepEqual(enforcement.executed, ['abcd1234']);
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].idempotencyKey, 'dna-light:enforce:abcd1234');
-  assert.match(posts[0].notice.text, /принуждение abcd1234 выполнено[\s\S]*Guard added\.[\s\S]*Откат: Undo\./);
-  assert.match(logs.join('\n'), /dna-light enforcement run: \{"id":"abcd1234","ok":true,"status":"done"/);
+  assert.equal(posts[0].idempotencyKey, 'dna-light:action:abcd1234');
+  assert.match(posts[0].notice.text, /✅ DNA: исправление abcd1234 готово\.\nХуки загружены\.\n↩️ Откат: Undo\./);
+  assert.match(logs.join('\n'), /dna-light action run: \{"id":"abcd1234","kind":"fix","ok":true,"status":"done"/);
 });
 
-test('an incident with a verified violation is investigated read-only and ends in an enforcement offer', async () => {
+test('an incident with a verified violation is investigated read-only and ends in an enforcement offer (/dnafix)', async () => {
   const { api, logs } = createApi();
   const { posts } = withNoticeApi(api);
   const fs = require('node:fs');
@@ -312,9 +312,9 @@ test('an incident with a verified violation is investigated read-only and ends i
       cause: 'Guessed instead of verifying.', facts: ['lock free at 12:52 (watch log)'], rule: null,
       violated: { file: 'AGENTS.md', quote: 'Distinguish observation, inference and unknown state.' } }) };
   };
-  const enforcement = fakeEnforcement();
+  const enforcement = fakeActions();
   try {
-    const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent, enforcement,
+    const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent, actions: enforcement,
       facts: async () => 'boot: 2026-12-15T12:40', homeDir: workspace });
     adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
     adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
@@ -327,7 +327,7 @@ test('an incident with a verified violation is investigated read-only and ends i
     assert.match(runs[0].task, /boot: 2026-12-15T12:40/);
     assert.deepEqual(enforcement.executed, []);
     assert.match(logs.find(line => line.startsWith('dna-light incident run')),
-      /"stage":"enforcement-proposed".*"verdict":"rule-violated","enforcementId":"abcd1234"/);
-    assert.match(posts[0].notice.text, /\/dnaenforce abcd1234/);
+      /"stage":"action-proposed".*"verdict":"rule-violated","actionId":"abcd1234"/);
+    assert.match(posts[0].notice.text, /\/dnafix abcd1234/);
   } finally { fs.rmSync(workspace, { recursive: true, force: true }); }
 });

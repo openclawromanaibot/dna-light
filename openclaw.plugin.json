@@ -1,7 +1,7 @@
 {
   "id": "dna-light",
   "name": "DNA Light",
-  "description": "Owner incidents: investigate, then add a rule through the DNA lifecycle or propose infrastructure enforcement",
+  "description": "Owner incidents: investigate, then add a rule through the DNA lifecycle or propose a fix or enforcement (/dnafix)",
   "activation": {
     "onStartup": true
   },

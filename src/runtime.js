@@ -10,18 +10,19 @@ const reasonOf = (value, fallback) =>
 /**
  * One owner incident: detect -> authenticate -> investigate -> route.
  *   missing-rule  -> the rule goes to the DNA L2 lifecycle (recorded; implemented on recurrence)
- *   rule-violated -> an enforcement plan awaits the owner's confirmation
- *   defect, unclear -> reported to the owner
+ *   rule-violated -> an enforcement plan (host guardrail) awaits the owner's confirmation
+ *   defect        -> a fix plan awaits the owner's confirmation
+ *   unclear       -> reported to the owner
  * The host owns authentication, evidence access, the investigator and every write.
  *
  * @param {{event:unknown,host:{authenticateOwner:Function, readRuntimeLog:Function,
- *   preflightL2:Function, investigate:Function, applyL2:Function, proposeEnforcement:Function}}} input
+ *   preflightL2:Function, investigate:Function, applyL2:Function, proposeAction:Function}}} input
  */
 async function runIncident(input) {
   const event = input?.event;
   const host = input?.host;
   if (!event || typeof event !== 'object' || !host ||
-      ['authenticateOwner', 'readRuntimeLog', 'preflightL2', 'investigate', 'applyL2', 'proposeEnforcement']
+      ['authenticateOwner', 'readRuntimeLog', 'preflightL2', 'investigate', 'applyL2', 'proposeAction']
         .some(name => typeof host[name] !== 'function')) {
     return { ok: false, stage: 'preflight', reason: 'invalid-host-adapter' };
   }
@@ -69,17 +70,17 @@ async function runIncident(input) {
   }
   const verdict = investigation.value;
 
-  if (verdict.verdict === 'rule-violated') {
+  if (verdict.verdict === 'rule-violated' || verdict.verdict === 'defect') {
     let plan;
     try {
-      plan = await host.proposeEnforcement(verdict);
+      plan = await host.proposeAction(verdict);
     } catch {
       plan = null;
     }
     if (!plan || plan.ok !== true) {
-      return { ok: false, stage: 'enforcement', reason: reasonOf(plan, 'enforcement-unavailable'), verdict };
+      return { ok: false, stage: 'action', reason: reasonOf(plan, 'action-store-unavailable'), verdict };
     }
-    return { ok: true, stage: 'enforcement-proposed', verdict, enforcement: { id: plan.id } };
+    return { ok: true, stage: 'action-proposed', verdict, action: { id: plan.id, kind: plan.kind } };
   }
 
   if (verdict.verdict === 'missing-rule') {

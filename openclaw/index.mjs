@@ -19,11 +19,11 @@ export default {
     api.on('message_received', adapter.onMessageReceived);
     api.on('agent_end', adapter.onAgentEnd);
     api.registerCommand({
-      name: 'dnaenforce',
-      description: 'DNA Light: confirm an infrastructure enforcement plan (/dnaenforce <id>)',
+      name: 'dnafix',
+      description: 'DNA Light: run a proposed fix or enforcement (/dnafix <id>)',
       acceptsArgs: true,
       requireAuth: true,
-      handler: ctx => adapter.onEnforceCommand(ctx),
+      handler: ctx => adapter.onFixCommand(ctx),
     });
   },
 };

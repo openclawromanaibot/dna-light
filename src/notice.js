@@ -12,14 +12,17 @@ const REASON_TEXT = Object.freeze({
   'runtime-log-unavailable': 'нет контекста завершённого хода',
   'input-rejected': 'ревью DNA отклонило изменение',
   'no-granted-l2-skill': 'в гранте нет доступного навыка',
-  'owner-incident-processing-not-enabled': 'обработка инцидентов владельца выключена',
+  'standing-policy-not-enabled': 'постоянная политика DNA (общий лимит вызовов) выключена',
   'investigation-failed': 'расследование не удалось',
   'opencode-timeout': 'следователь не уложился во время',
   'opencode-start-failed': 'не удалось запустить OpenCode',
   'opencode-failed': 'OpenCode завершился с ошибкой',
   'opencode-no-answer': 'OpenCode не дал ответа',
   'invalid-investigation-output': 'следователь вернул ответ не по формату',
-  'enforcement-store-unavailable': 'хранилище планов принуждения недоступно',
+  'action-store-unavailable': 'хранилище планов действий недоступно',
+  'action-busy': 'уже выполняется другое действие',
+  'unknown-plan': 'план не найден',
+  'invalid-enforcement-report': 'OpenCode вернул отчёт не по формату',
 });
 
 const reasonText = reason => {
@@ -30,25 +33,27 @@ const reasonText = reason => {
 const oneLine = value => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '').slice(0, 600);
 const safeId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(value) ? value : '';
 
-const VERDICT_TEXT = Object.freeze({
-  'rule-violated': 'нарушено существующее правило',
-  'missing-rule': 'нужного правила нет',
-  defect: 'дефект кода или инфраструктуры',
-  unclear: 'причина не установлена',
+const HEAD = Object.freeze({
+  'rule-violated': '🚫 Агент нарушил своё же правило.',
+  'missing-rule': '📝 Нужного правила у агента не было.',
+  defect: '🛠 Сбой в коде или настройках, а не в поведении агента.',
+  unclear: '🤷 Причину установить не удалось.',
 });
 
-/** Investigation block shared by every notice that has a verdict. */
+const clipped = (value, limit) => {
+  const text = oneLine(value);
+  return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
+};
+
+/** Verdict line plus the plain explanation for the owner. */
 const findings = verdict => {
   if (!verdict || typeof verdict !== 'object') return [];
-  const lines = ['Расследование: ' + (VERDICT_TEXT[verdict.verdict] ?? 'без вердикта') + '.',
-    'Что случилось: ' + oneLine(verdict.summary)];
-  if (verdict.cause) lines.push('Причина: ' + oneLine(verdict.cause));
-  for (const fact of (Array.isArray(verdict.facts) ? verdict.facts : []).slice(0, 5)) lines.push('• ' + oneLine(fact));
-  return lines;
+  return [HEAD[verdict.verdict] ?? '🔍 Расследование завершено.',
+    clipped(verdict.owner || verdict.summary, 300)].filter(Boolean);
 };
 
 /**
- * Render the owner-facing notice for one finished incident run.
+ * Render the short owner-facing notice for one finished incident run.
  * Returns null when the owner should not be notified (a redelivered or
  * unauthenticated message). Pure: no I/O.
  * @param {any} result runIncident result
@@ -63,70 +68,64 @@ function renderNotice(result) {
   const head = findings(verdict);
   const rule = verdict?.rule ?? {};
   const skill = safeId(rule.skill);
-  const text = oneLine(rule.instruction);
+  const text = clipped(rule.instruction, 300);
+  const action = clipped(verdict?.action, 300);
   const activation = result.activation && typeof result.activation === 'object' ? result.activation : {};
-  const proposalId = safeId(activation.proposalId);
-  const out = lines => ['DNA Light: инцидент разобран.', ...head, '', ...lines].join('\n');
+  const out = lines => ['🧬 DNA: инцидент разобран', ...head, '', ...lines].join('\n');
 
-  if (result.stage === 'enforcement-proposed') {
-    const violated = verdict.violated;
-    return out(['Нарушено: ' + violated.file, '«' + oneLine(violated.quote) + '»',
-      'Предлагаю ввести инфраструктурное ограничение через OpenCode (с резервной копией и откатом).',
-      'Чтобы запустить, отправьте: /dnaenforce ' + result.enforcement.id]);
+  if (result.stage === 'action-proposed') {
+    const id = safeId(result.action?.id);
+    const lines = result.action?.kind === 'enforce'
+      ? ['Правило: «' + clipped(verdict.violated?.quote, 160) + '»',
+        '👉 Предлагаю закрепить его ограничением на хосте' + (action ? ': ' + action : '.')]
+      : ['👉 Предлагаю исправить' + (action ? ': ' + action : ' причину сбоя.')];
+    return out([...lines, '▶️ Запустить: /dnafix ' + id]);
   }
   if (result.stage === 'reported') {
-    return out([verdict.verdict === 'defect'
-      ? 'Правило агенту не поможет: нужно исправить код или инфраструктуру. Автоматически ничего не менялось.'
-      : 'Без установленной причины ничего не меняю.']);
+    return out(['👉 ' + (action || 'Если повторится, отметьте инцидент снова и опишите, что ожидали.'),
+      'Ничего не менял.']);
   }
 
   if (result.ok === true) {
     if (activation.status === 'recorded-awaiting-recurrence') {
-      return out(['Записано правило-кандидат для навыка ' + skill + ':', text,
-        'Навык пока не изменён: правило будет внедрено, когда та же проблема повторится.']);
+      return out(['📌 Записал правило для навыка ' + skill + ': «' + text + '»',
+        'Внесу его в навык, если проблема повторится.']);
     }
     if (activation.status === 'activated') {
-      return out(['Проблема повторилась: правило добавлено в навык ' + skill + '.', 'Правило: ' + text,
-        'Прошло ревью DNA и независимого ревьюера, принято по гранту.' + (proposalId ? ' Proposal: ' + proposalId : '')]);
+      return out(['✅ Проблема повторилась — правило добавлено в навык ' + skill + ': «' + text + '»',
+        'Прошло ревью DNA и независимого ревьюера.']);
     }
     if (activation.status === 'already-current') {
-      return out(['Такое правило уже есть в навыке ' + skill + '. Навык не изменён.']);
+      return out(['ℹ️ Такое правило уже есть в навыке ' + skill + '. Ничего не менял.']);
     }
     return out(['Итог: ' + reasonText(activation.status) + '.']);
   }
 
   const why = reasonText(result.reason);
   if (result.stage === 'activation' && safeId(activation.recurrenceOf)) {
-    const closed = Boolean(proposalId) && !RETRYABLE_REASONS.includes(result.reason);
-    return out(['Повтор распознан, но правило не внедрено: ' + why + '.', 'Навык ' + skill + ' не изменён.',
-      closed
-        ? 'Эти два инцидента закрыты; для новой попытки нужны новые инциденты.'
-        : 'Инциденты остаются открытыми: следующий инцидент об этой проблеме повторит попытку.']);
+    const closed = Boolean(safeId(activation.proposalId)) && !RETRYABLE_REASONS.includes(result.reason);
+    return out(['⚠️ Повтор распознан, но правило не внесено: ' + why + '.',
+      closed ? 'Для новой попытки нужны новые инциденты.' : 'Следующий такой инцидент повторит попытку.']);
   }
-  if (verdict) return out(['Правило не записано: ' + why + '. Навыки не изменены.']);
-  if (result.stage === 'activation-preflight') {
-    return 'DNA Light: инцидент не обработан: ' + why + '. Расследование не запускалось, ничего не изменено.';
-  }
-  return 'DNA Light: инцидент не обработан: ' + why + '. Ничего не изменено.';
+  if (verdict) return out(['⚠️ Правило не записано: ' + why + '. Ничего не менял.']);
+  return '⚠️ DNA: инцидент не разобран — ' + why + '. Ничего не менял.';
 }
 
-/** Notice for a finished enforcement run. */
-function renderEnforcementNotice({ id, plan, reason, backupDir }) {
-  if (!plan) return 'DNA Light: принуждение ' + id + ' не запущено: ' + reasonText(reason) + '.';
+/** Notice for a finished /dnafix run. */
+function renderActionNotice({ id, plan, reason, backupDir }) {
+  if (!plan) return '⚠️ DNA: действие ' + id + ' не запущено — ' + reasonText(reason) + '.';
   const report = plan.report;
   if (plan.status === 'failed' || !report) {
-    return 'DNA Light: принуждение ' + id + ' не выполнено: ' + reasonText(plan.reason) +
-      '. Резервные копии (если были): ' + backupDir;
+    return '⚠️ DNA: действие ' + id + ' не выполнено — ' + reasonText(plan.reason) + '.\nРезервные копии: ' + backupDir;
   }
   return [
-    'DNA Light: принуждение ' + id + (report.done ? ' выполнено.' : ' не выполнено: OpenCode ничего не менял.'),
-    'Правило: «' + oneLine(plan.quote) + '»',
-    report.summary,
-    ...report.changes.map(change => '• ' + change.path + ': ' + change.what),
-    report.verification ? 'Проверка: ' + report.verification : '',
-    report.rollback ? 'Откат: ' + report.rollback : '',
-    'Резервные копии: ' + backupDir,
+    (report.done ? '✅ DNA: ' : '⚠️ DNA: ') + (plan.kind === 'fix' ? 'исправление ' : 'ограничение ') + id +
+      (report.done ? ' готово.' : ' не выполнено.'),
+    clipped(report.summary, 400),
+    report.pr ? '🔗 PR: ' + report.pr + ' — его нужно слить.' : '',
+    report.done && report.rollback ? '↩️ Откат: ' + clipped(report.rollback, 300) : '',
+    report.changes.length ? '💾 Копии до изменений: ' + backupDir : '',
   ].filter(Boolean).join('\n');
 }
 
-module.exports = { renderNotice, renderEnforcementNotice };
+module.exports = { renderNotice, renderActionNotice };
