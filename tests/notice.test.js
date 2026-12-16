@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { renderNotice, renderActionNotice } = require('../src/notice');
+const { renderNotice, renderPlanNotice, renderActionNotice } = require('../src/notice');
 
 const rule = { skill: 'brief-communication', instruction: 'Answer  in\tat most three sentences.', recurrenceOf: '' };
 const verdict = (kind, extra = {}) => ({ verdict: kind, summary: 'Claw reported a dead run as alive.',
@@ -35,23 +35,28 @@ test('recurrence: activated, and a refused one says whether the pair stays open'
   assert.match(renderNotice({ ...base, reason: 'model-unavailable', activation: { proposalId: 'dna-light-1', recurrenceOf: 'owner-a' } }), /повторит попытку/);
 });
 
-test('violated rule and defect: an action and the /dnafix command', () => {
-  const enforce = renderNotice({ ok: true, stage: 'action-proposed', action: { id: 'abcd1234', kind: 'enforce' },
-    verdict: verdict('rule-violated', { violated: { file: 'skills/hh-run-status/SKILL.md', quote: 'Read the stage from state, never from the scripts.' } }) });
-  assert.match(enforce, /🚫 /);
-  assert.match(enforce, /«Read the stage from state, never from the scripts\.»/);
-  assert.match(enforce, /👉 Предлагаю закрепить его ограничением на хосте: Проверять процесс/);
-  assert.match(enforce, /▶️ Запустить: \/dnafix abcd1234$/);
-  const fix = renderNotice({ ok: true, stage: 'action-proposed', action: { id: 'ffff0000', kind: 'fix' }, verdict: verdict('defect') });
-  assert.match(fix, /🛠 Сбой в коде или настройках/);
-  assert.match(fix, /👉 Предлагаю исправить: Проверять процесс/);
-  assert.match(fix, /\/dnafix ffff0000$/);
+test('a remedy plan: short essence, numbered steps, Approve and Reject buttons', () => {
+  const plan = { id: 'abcd1234', kind: 'enforce', revisions: [], current: { kind: 'enforce',
+    problem: 'Клешня назвала причину без проверки.', cause: 'Правило ничто не проверяет.',
+    plan: ['Добавить проверку.', 'Проверить на тесте.'], check: 'Тестовый ответ блокируется.', rollback: 'Убрать хук.' } };
+  const { text, presentation } = renderPlanNotice({ plan, verdict: verdict('rule-violated') });
+  assert.match(text, /^🧬 DNA: инцидент разобран\n🚫 Агент нарушил своё же правило\.\nКлешня назвала причину без проверки\.\nПричина: /);
+  assert.match(text, /🛠 План:\n1\. Добавить проверку\.\n2\. Проверить на тесте\.\n✔️ Проверка: .*\n↩️ Откат: Убрать хук\.$/);
+  assert.deepEqual(presentation.blocks[0].buttons.map(b => [b.label, b.action.value]),
+    [['✅ Одобрить', 'dnalight:ok:abcd1234'], ['❌ Отклонить', 'dnalight:no:abcd1234']]);
+  const second = renderPlanNotice({ plan: { ...plan, revisions: [{ feedback: 'x' }] } });
+  assert.match(second.text, /^🔁 DNA: новый план с учётом вашего ответа \(2 из 3\)/);
+  const none = renderPlanNotice({ plan: { ...plan, current: { ...plan.current, kind: 'none' } }, verdict: verdict('defect') });
+  assert.match(none.text, /Делать ничего не нужно/);
+  assert.equal(none.presentation, undefined);
+  assert.match(renderNotice({ ok: true, stage: 'action-proposed', planReason: 'opencode-timeout', verdict: verdict('defect') }),
+    /🛠 [\s\S]*⚠️ Не удалось подготовить план исправления: OpenCode не уложился/);
 });
 
 test('refusals explain the reason', () => {
   assert.match(renderNotice({ ok: false, stage: 'activation-preflight', reason: 'dna-lifecycle-unavailable' }),
     /⚠️ DNA: инцидент не разобран — процесс DNA недоступен \(dna-lifecycle-unavailable\)\. Ничего не менял\./);
-  assert.match(renderNotice({ ok: false, stage: 'investigation', reason: 'opencode-timeout' }), /не уложился во время/);
+  assert.match(renderNotice({ ok: false, stage: 'investigation', reason: 'opencode-timeout' }), /OpenCode не уложился во время/);
   assert.match(renderNotice({ ok: false, stage: 'analysis', reason: 'skill-not-authorized', verdict: verdict('missing-rule') }),
     /Правило не записано: правило относится к навыку вне гранта/);
   assert.match(renderNotice({ ok: false, stage: 'investigation', reason: 'Bad <reason>' }), /не разобран — unknown/);
@@ -74,5 +79,5 @@ test('action report: summary, PR, rollback and backups', () => {
   assert.match(text, /💾 Копии до изменений: C:\\b\\abcd1234/);
   assert.match(renderActionNotice({ id: 'abcd1234', plan: null, reason: 'action-busy' }), /не запущено — уже выполняется другое действие/);
   assert.match(renderActionNotice({ id: 'abcd1234', backupDir: 'b', plan: { status: 'failed', reason: 'opencode-timeout', report: null } }),
-    /не выполнено — следователь не уложился|не выполнено — /);
+    /не выполнено — OpenCode не уложился|не выполнено — /);
 });

@@ -18,12 +18,7 @@ export default {
     const adapter = createOpenClawAdapter({ api, agentId, opencode });
     api.on('message_received', adapter.onMessageReceived);
     api.on('agent_end', adapter.onAgentEnd);
-    api.registerCommand({
-      name: 'dnafix',
-      description: 'DNA Light: run a proposed fix or enforcement (/dnafix <id>)',
-      acceptsArgs: true,
-      requireAuth: true,
-      handler: ctx => adapter.onFixCommand(ctx),
-    });
+    api.on('before_dispatch', adapter.onBeforeDispatch);
+    api.registerInteractiveHandler({ channel: 'telegram', namespace: 'dnalight', handler: adapter.onButton });
   },
 };

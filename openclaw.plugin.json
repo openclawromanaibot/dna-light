@@ -1,7 +1,7 @@
 {
   "id": "dna-light",
   "name": "DNA Light",
-  "description": "Owner incidents: investigate, then add a rule through the DNA lifecycle or propose a fix or enforcement (/dnafix)",
+  "description": "Owner incidents: investigate, then add a rule through the DNA lifecycle or send a remedy plan with Approve/Reject buttons",
   "activation": {
     "onStartup": true
   },
@@ -43,6 +43,11 @@
             "maximum": 3600000
           },
           "timeoutMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 7200000
+          },
+          "planTimeoutMs": {
             "type": "integer",
             "minimum": 60000,
             "maximum": 7200000

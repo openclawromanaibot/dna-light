@@ -254,44 +254,15 @@ test('sends no notice when the session generation cannot be captured', async () 
   assert.match(logs.at(-1), /"status":"failed","stage":"capture"/);
 });
 
-const fakeActions = () => {
-  const plans = new Map([['abcd1234', { id: 'abcd1234', kind: 'fix', status: 'awaiting-owner', quote: '' }]]);
-  const executed = [];
-  return {
-    executed,
-    propose: ({ verdict }) => ({ ok: true, id: 'abcd1234', kind: verdict.verdict === 'defect' ? 'fix' : 'enforce' }),
-    get: id => plans.get(id) ?? null,
-    execute: async id => {
-      executed.push(id);
-      return { ok: true, backupDir: 'B', plan: { status: 'done', kind: 'fix', quote: '', report: { done: true, summary: 'Хуки загружены.', pr: '',
-        changes: [], backups: [], rollback: 'Undo.', verification: 'Checked.' } } };
-    },
-  };
-};
-const ownerCommand = args => ({ channel: 'telegram', senderId: '123', senderIsOwner: true, args, sessionKey: 'agent:main:main' });
+const verdictJson = { verdict: 'rule-violated', summary: 'Claw blamed a lock it never checked.',
+  cause: 'Guessed instead of verifying.', facts: ['lock free at 12:52 (watch log)'], rule: null,
+  owner: 'Клешня назвала причину, не проверив её.', action: 'Блокировать такие ответы без проверки.',
+  violated: { file: 'AGENTS.md', quote: 'Distinguish observation, inference and unknown state.' } };
+const planJson = (step = 'Добавить проверку в хук отправки.') => ({ kind: 'enforce', problem: 'Клешня назвала причину без проверки.',
+  cause: 'Правило есть, но его ничто не проверяет.', plan: [step], check: 'Отправить тестовый ответ.',
+  rollback: 'Убрать хук из конфига.', details: 'message_sending hook' });
 
-test('/dnafix: owner only, known plan only, then OpenCode runs and the report is posted', async () => {
-  const { api, logs } = createApi();
-  const { posts } = withNoticeApi(api);
-  const enforcement = fakeActions();
-  const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge: {}, actions: enforcement });
-
-  assert.match((await adapter.onFixCommand({ ...ownerCommand('abcd1234'), senderId: '999' })).text, /только владельцу/);
-  assert.match((await adapter.onFixCommand({ ...ownerCommand('abcd1234'), senderIsOwner: false })).text, /только владельцу/);
-  assert.match((await adapter.onFixCommand(ownerCommand('zz'))).text, /Использование/);
-  assert.match((await adapter.onFixCommand(ownerCommand('ffffffff'))).text, /не найден/);
-  assert.deepEqual(enforcement.executed, []);
-
-  assert.match((await adapter.onFixCommand(ownerCommand('abcd1234'))).text, /Запускаю исправление abcd1234/);
-  await adapter.waitForBackground();
-  assert.deepEqual(enforcement.executed, ['abcd1234']);
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].idempotencyKey, 'dna-light:action:abcd1234');
-  assert.match(posts[0].notice.text, /✅ DNA: исправление abcd1234 готово\.\nХуки загружены\.\n↩️ Откат: Undo\./);
-  assert.match(logs.join('\n'), /dna-light action run: \{"id":"abcd1234","kind":"fix","ok":true,"status":"done"/);
-});
-
-test('an incident with a verified violation is investigated read-only and ends in an enforcement offer (/dnafix)', async () => {
+const setupFlow = () => {
   const { api, logs } = createApi();
   const { posts } = withNoticeApi(api);
   const fs = require('node:fs');
@@ -300,6 +271,7 @@ test('an incident with a verified violation is investigated read-only and ends i
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dna-light-adp-'));
   fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'F2 Evidence. Distinguish observation, inference and unknown state.\n');
   const runs = [];
+  const plans = [planJson(), planJson('Запретить ответ без проверки в политике.')];
   const bridge = {
     workspaceRoot: () => workspace,
     beforeProviderCall: async () => true,
@@ -308,26 +280,120 @@ test('an incident with a verified violation is investigated read-only and ends i
   };
   const runAgent = async input => {
     runs.push(input);
-    return { ok: true, text: JSON.stringify({ verdict: 'rule-violated', summary: 'Claw blamed a lock it never checked.',
-      cause: 'Guessed instead of verifying.', facts: ['lock free at 12:52 (watch log)'], rule: null,
-      violated: { file: 'AGENTS.md', quote: 'Distinguish observation, inference and unknown state.' } }) };
+    if (input.title.startsWith('dna-light-investigate') || /incident investigation/.test(input.task)) {
+      return { ok: true, text: JSON.stringify(verdictJson) };
+    }
+    if (input.title.startsWith('dna-plan-')) return { ok: true, text: JSON.stringify(plans.shift()) };
+    return { ok: true, text: JSON.stringify({ done: true, summary: 'Хук добавлен, проверка прошла.', pr: '',
+      changes: [{ path: 'x', what: 'y' }], backups: [], rollback: 'Убрать хук.', verification: 'ok' }) };
   };
-  const enforcement = fakeActions();
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent,
+    facts: async () => 'boot: 2026-12-15T12:40', homeDir: workspace });
+  const button = (data, extra = {}) => {
+    const replies = [];
+    let cleared = 0;
+    return { replies, cleared: () => cleared, ctx: { channel: 'telegram', senderId: '123', isGroup: false,
+      auth: { isAuthorizedSender: true }, callback: { data, namespace: 'dnalight', payload: data.replace(/^dnalight:/, '') },
+      respond: { reply: async value => { replies.push(value.text); }, clearButtons: async () => { cleared += 1; } }, ...extra } };
+  };
+  return { api, logs, posts, runs, adapter, button, workspace, cleanup: () => fs.rmSync(workspace, { recursive: true, force: true }) };
+};
+
+test('a verified violation goes straight to a plan with Approve and Reject buttons', async () => {
+  const { logs, posts, runs, adapter, cleanup } = setupFlow();
   try {
-    const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent, actions: enforcement,
-      facts: async () => 'boot: 2026-12-15T12:40', homeDir: workspace });
     adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
     adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
     await adapter.waitForBackground();
 
-    assert.equal(runs.length, 1);
-    assert.equal(runs[0].auto, undefined);
+    assert.equal(runs.length, 2);
     assert.equal(runs[0].config.permission.shell, 'deny');
-    assert.equal(runs[0].cwd, workspace);
-    assert.match(runs[0].task, /boot: 2026-12-15T12:40/);
-    assert.deepEqual(enforcement.executed, []);
-    assert.match(logs.find(line => line.startsWith('dna-light incident run')),
-      /"stage":"action-proposed".*"verdict":"rule-violated","actionId":"abcd1234"/);
-    assert.match(posts[0].notice.text, /\/dnafix abcd1234/);
-  } finally { fs.rmSync(workspace, { recursive: true, force: true }); }
+    assert.equal(runs[0].auto, undefined);
+    assert.match(runs[1].title, /^dna-plan-[a-f0-9]{8}$/);
+    assert.equal(runs[1].auto, undefined);
+    assert.equal(runs[1].config.permission.shell, 'deny');
+    assert.equal(runs[1].config.permission.skill, 'allow');
+    assert.match(runs[1].task, /Load the skill `dna-remediation`/);
+    assert.match(logs.find(line => line.startsWith('dna-light incident run')), /"stage":"action-proposed".*"verdict":"rule-violated"/);
+
+    assert.equal(posts.length, 1);
+    const notice = posts[0].notice;
+    assert.match(notice.text, /^🧬 DNA: инцидент разобран\n🚫 /);
+    assert.match(notice.text, /🛠 План:\n1\. Добавить проверку в хук отправки\./);
+    const values = notice.presentation.blocks[0].buttons.map(button => button.action.value);
+    assert.match(values[0], /^dnalight:ok:[a-f0-9]{8}$/);
+    assert.match(values[1], /^dnalight:no:[a-f0-9]{8}$/);
+  } finally { cleanup(); }
+});
+
+test('reject asks for feedback, the next owner message is claimed and re-planned, approve applies', async () => {
+  const { posts, runs, adapter, button, workspace, cleanup } = setupFlow();
+  try {
+    adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+    adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
+    await adapter.waitForBackground();
+    const id = posts[0].notice.data.id;
+
+    // Only the owner, in a direct chat, can decide.
+    const stranger = button('dnalight:ok:' + id, { senderId: '999' });
+    assert.deepEqual(await adapter.onButton(stranger.ctx), { handled: true });
+    assert.equal(stranger.replies.length, 0);
+
+    const no = button('dnalight:no:' + id);
+    assert.deepEqual(await adapter.onButton(no.ctx), { handled: true });
+    assert.equal(no.cleared(), 1);
+    assert.match(no.replies[0], /Что не так и что делать дальше/);
+
+    // Not the owner, a command or a new incident: not claimed.
+    assert.equal(adapter.onBeforeDispatch({ content: 'привет' }, { channelId: 'telegram', senderId: '999' }), undefined);
+    assert.equal(adapter.onBeforeDispatch({ content: '/status' }, { channelId: 'telegram', senderId: '123' }), undefined);
+    assert.equal(adapter.onBeforeDispatch({ content: 'инцидент: другое' }, { channelId: 'telegram', senderId: '123' }), undefined);
+
+    const claimed = adapter.onBeforeDispatch({ content: 'Не трогай хуки, сделай через политику.' },
+      { channelId: 'telegram', senderId: '123' });
+    assert.equal(claimed.handled, true);
+    assert.match(claimed.text, /Готовлю новый план/);
+    await adapter.waitForBackground();
+    assert.match(runs.at(-1).task, /Owner feedback: Не трогай хуки, сделай через политику\./);
+    assert.equal(posts.length, 2);
+    assert.match(posts[1].notice.text, /^🔁 DNA: новый план с учётом вашего ответа \(2 из 3\)/);
+    assert.match(posts[1].notice.text, /1\. Запретить ответ без проверки в политике\./);
+    assert.equal(adapter.onBeforeDispatch({ content: 'ещё текст' }, { channelId: 'telegram', senderId: '123' }), undefined);
+
+    const ok = button('dnalight:ok:' + id);
+    await adapter.onButton(ok.ctx);
+    assert.match(ok.replies[0], /Одобрено\. Выполняю/);
+    await adapter.waitForBackground();
+    const apply = runs.at(-1);
+    assert.equal(apply.auto, true);
+    assert.match(apply.task, /phase: apply/);
+    assert.match(apply.task, /Запретить ответ без проверки в политике/);
+    assert.equal(apply.config.permission.edit['*dna-light*'], 'deny');
+    assert.match(posts.at(-1).notice.text, /^✅ DNA: ограничение [a-f0-9]{8} готово\.\nХук добавлен, проверка прошла\./);
+
+    const registry = JSON.parse(require('node:fs').readFileSync(
+      require('node:path').join(workspace, 'state', 'dna-light', 'guardrails.json'), 'utf8'));
+    assert.equal(registry.items[0].id, id);
+    assert.equal(registry.items[0].instruction.file, 'AGENTS.md');
+
+    const again = button('dnalight:ok:' + id);
+    await adapter.onButton(again.ctx);
+    assert.match(again.replies[0], /уже не ждёт решения \(done\)/);
+  } finally { cleanup(); }
+});
+
+test('«отмена» after a rejection closes the incident without changes', async () => {
+  const { posts, runs, adapter, button, cleanup } = setupFlow();
+  try {
+    adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+    adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
+    await adapter.waitForBackground();
+    const id = posts[0].notice.data.id;
+    await adapter.onButton(button('dnalight:no:' + id).ctx);
+    const closed = adapter.onBeforeDispatch({ content: 'отмена' }, { channelId: 'telegram', senderId: '123' });
+    assert.match(closed.text, /закрыт без изменений/);
+    await adapter.waitForBackground();
+    assert.equal(runs.length, 2);
+    assert.equal(posts.length, 1);
+  } finally { cleanup(); }
 });

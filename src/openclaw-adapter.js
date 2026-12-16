@@ -4,7 +4,7 @@ const { isIncidentMessage } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
-const { renderNotice, renderActionNotice } = require('./notice');
+const { renderNotice, renderPlanNotice, renderActionNotice } = require('./notice');
 const { runOpenCode } = require('./opencode');
 const { buildInvestigationTask, parseVerdict, investigatorConfig } = require('./investigator');
 const { createActions } = require('./actions');
@@ -133,7 +133,7 @@ function createOpenClawAdapter({
 
   // Post a notice to the owner's chat through the documented session-notice API.
   // Delivery is best effort: it never changes the outcome it reports.
-  const postNotice = async (generation, text, data, idempotencyKey) => {
+  const postNotice = async (generation, text, data, idempotencyKey, presentation) => {
     let outcome;
     try {
       const post = api.runtime?.system?.postSessionNotice;
@@ -141,7 +141,8 @@ function createOpenClawAdapter({
         outcome = { status: 'failed', stage: 'capture' };
       } else {
         const posted = await post({
-          generation, notice: { type: data.type, text, data }, idempotencyKey, deliver: {},
+          generation, notice: { type: data.type, text, data, ...(presentation ? { presentation } : {}) },
+          idempotencyKey, deliver: {},
         });
         outcome = { status: posted?.status ?? 'failed', delivered: posted?.delivered === true,
           reason: posted?.reason ?? posted?.stage ?? null };
@@ -160,6 +161,20 @@ function createOpenClawAdapter({
       verdict: result.verdict?.verdict ?? null, status: result.activation?.status ?? null,
       proposalId: result.activation?.proposalId ?? null, actionId: result.action?.id ?? null,
     }, 'dna-light:' + ref);
+  };
+
+  const postPlan = async (generation, plan, verdict) => {
+    const { text, presentation } = renderPlanNotice({ plan, verdict });
+    await postNotice(generation, text, { type: 'remedy-plan', id: plan.id, kind: plan.kind, revision: plan.revisions.length },
+      'dna-light:plan:' + plan.id + ':' + plan.revisions.length, presentation);
+  };
+
+  const planSession = plan => typeof plan?.sessionKey === 'string' && plan.sessionKey.startsWith('agent:' + agentId + ':')
+    ? plan.sessionKey : 'agent:' + agentId + ':main';
+
+  const inBackground = task => {
+    background.add(task);
+    task.finally(() => background.delete(task));
   };
 
   const processIncident = async (item, runtimeLog) => {
@@ -193,7 +208,7 @@ function createOpenClawAdapter({
         if (!run.ok) return run;
         return parseVerdict(run.text, { workspace, context });
       },
-      proposeAction: async verdict => actions.propose({ verdict, ref }),
+      proposeAction: async verdict => actions.propose({ verdict, ref, sessionKey: source.sessionKey }),
       // Refuses (before any model call) unless the DNA lifecycle and a granted skill are available.
       preflightL2: async () => bridge.preflight({ ref }),
       applyL2: async rule => bridge.apply({
@@ -217,6 +232,17 @@ function createOpenClawAdapter({
       sessionKey: source.sessionKey,
       messageId: source.messageId,
     }));
+    if (result.stage === 'action-proposed') {
+      // Violations and defects go straight to a remedy plan for the owner's decision.
+      const planned = await actions.plan(result.action.id).catch(() => ({ ok: false, reason: 'plan-failed' }));
+      api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: result.action.id, ok: planned.ok,
+        status: planned.plan?.status ?? null, reason: planned.reason ?? null }));
+      if (planned.ok && planned.plan?.current) {
+        await postPlan(generation, planned.plan, result.verdict);
+        return result;
+      }
+      result.planReason = planned.reason ?? 'plan-failed';
+    }
     await notifyOwner(generation, result, ref);
     return result;
   };
@@ -255,45 +281,78 @@ function createOpenClawAdapter({
     task.finally(() => background.delete(task));
   };
 
-  /**
-   * `/dnafix <id>`: the owner's confirmation that starts a proposed fix or enforcement.
-   * Answers at once; the OpenCode report arrives later as a session notice.
-   */
-  const onFixCommand = async ctx => {
-    const source = { channelId: ctx?.channel, senderId: ctx?.senderId };
-    const isOwner = ctx?.senderIsOwner !== false && typeof source.channelId === 'string' &&
-      typeof source.senderId === 'string' && ownerAllowed(api, source);
-    if (!isOwner) return { text: 'Команда доступна только владельцу.' };
-    const id = String(ctx?.args ?? '').trim().toLowerCase();
-    if (!/^[a-f0-9]{8}$/.test(id)) return { text: 'Использование: /dnafix <id из уведомления DNA>' };
-    const plan = actions.get(id);
-    if (!plan) return { text: 'План ' + id + ' не найден (планы хранятся 7 дней).' };
-    if (plan.status !== 'awaiting-owner') return { text: 'План ' + id + ' уже в статусе ' + plan.status + '.' };
-    try {
-      ctx.assertOwnerCurrent?.();
-    } catch {
-      return { text: 'Команда доступна только владельцу.' };
+  const ownerSender = (channelId, senderId) => typeof channelId === 'string' && typeof senderId === 'string' &&
+    ownerAllowed(api, { channelId, senderId });
+
+  /** Approve / Reject buttons under a remedy plan (Telegram interactive handler). */
+  const onButton = async ctx => {
+    const match = /^(?:dnalight:)?(ok|no):([a-f0-9]{8})$/.exec(String(ctx?.callback?.payload ?? '')) ??
+      /^dnalight:(ok|no):([a-f0-9]{8})$/.exec(String(ctx?.callback?.data ?? ''));
+    if (!match) return { handled: false };
+    if (ctx.isGroup || ctx.auth?.isAuthorizedSender !== true || !ownerSender('telegram', ctx.senderId)) {
+      return { handled: true };
     }
-    const sessionKey = typeof ctx.sessionKey === 'string' && ctx.sessionKey.startsWith('agent:' + agentId + ':')
-      ? ctx.sessionKey : 'agent:' + agentId + ':main';
-    const generation = await captureGeneration(sessionKey);
-    const task = actions.execute(id).then(async result => {
+    const [, decision, id] = match;
+    const plan = actions.get(id);
+    if (!plan || plan.status !== 'awaiting-owner') {
+      await Promise.resolve(ctx.respond?.clearButtons?.()).catch(() => {});
+      await ctx.respond?.reply?.({ text: 'ℹ️ Этот план уже не ждёт решения' + (plan ? ' (' + plan.status + ').' : '.') });
+      return { handled: true };
+    }
+    await Promise.resolve(ctx.respond?.clearButtons?.()).catch(() => {});
+    const generation = await captureGeneration(planSession(plan));
+    if (decision === 'no') {
+      actions.reject(id);
+      api.logger?.info?.('dna-light plan rejected: ' + JSON.stringify({ id }));
+      await ctx.respond?.reply?.({ text: '❌ Отклонено. Что не так и что делать дальше? Напишите одним сообщением ' +
+        'в течение 30 минут. Чтобы просто закрыть инцидент, напишите «отмена».' });
+      return { handled: true };
+    }
+    await ctx.respond?.reply?.({ text: '🚀 Одобрено. Выполняю, отчёт пришлю сюда.' });
+    inBackground(actions.approve(id).then(async result => {
       api.logger?.info?.('dna-light action run: ' + JSON.stringify({
-        id, kind: plan.kind ?? 'enforce', ok: result.ok, status: result.plan?.status ?? null, reason: result.reason ?? result.plan?.reason ?? null,
+        id, kind: plan.kind, ok: result.ok, status: result.plan?.status ?? null, reason: result.reason ?? result.plan?.reason ?? null,
       }));
       await postNotice(generation, renderActionNotice({ id, ...result }), {
         type: 'action-result', id, status: result.plan?.status ?? null,
       }, 'dna-light:action:' + id);
-    }).catch(() => api.logger?.warn?.('dna-light action failed safely'));
-    background.add(task);
-    task.finally(() => background.delete(task));
-    return { text: '🚀 Запускаю ' + (plan.kind === 'fix' ? 'исправление ' : 'ограничение ') + id + ' через OpenCode. Отчёт придёт сюда.' };
+    }).catch(() => api.logger?.warn?.('dna-light action failed safely')));
+    return { handled: true };
+  };
+
+  /** After a rejection, the owner's next direct message is the feedback; the agent never sees it. */
+  const onBeforeDispatch = (event, ctx) => {
+    const waiting = actions.awaitingFeedback();
+    if (!waiting) return undefined;
+    const channelId = ctx?.channelId ?? event?.channel;
+    const senderId = ctx?.senderId ?? event?.senderId;
+    const content = typeof event?.content === 'string' ? event.content.trim() : '';
+    if (event?.isGroup || !ownerSender(channelId, senderId) || !content || content.startsWith('/') ||
+        isIncidentMessage(content)) return undefined;
+    const next = actions.feedback(waiting.id, content);
+    api.logger?.info?.('dna-light plan feedback: ' + JSON.stringify({ id: waiting.id, status: next.plan?.status ?? null }));
+    if (!next.replan) {
+      return { handled: true, text: next.plan?.reason === 'revisions-exhausted'
+        ? '🔒 Три плана отклонены — закрываю инцидент без изменений.'
+        : '🔒 Инцидент закрыт без изменений.' };
+    }
+    inBackground((async () => {
+      const generation = await captureGeneration(planSession(next.plan));
+      const planned = await actions.plan(waiting.id);
+      api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: waiting.id, ok: planned.ok,
+        status: planned.plan?.status ?? null, reason: planned.reason ?? null }));
+      if (planned.ok && planned.plan?.current) await postPlan(generation, planned.plan);
+      else await postNotice(generation, '⚠️ DNA: новый план не получился — ' + (planned.reason ?? 'plan-failed') +
+        '. Ничего не менял.', { type: 'remedy-plan-failed', id: waiting.id }, 'dna-light:plan-failed:' + waiting.id);
+    })().catch(() => api.logger?.warn?.('dna-light replan failed safely')));
+    return { handled: true, text: '📝 Принял. Готовлю новый план, пришлю на одобрение.' };
   };
 
   return {
     onMessageReceived,
     onAgentEnd,
-    onFixCommand,
+    onButton,
+    onBeforeDispatch,
     waitForBackground: () => Promise.all([...background]),
   };
 }
