@@ -379,6 +379,30 @@ test('reject asks for feedback, the next owner message is claimed and re-planned
     const again = button('dnalight:ok:' + id);
     await adapter.onButton(again.ctx);
     assert.match(again.replies[0], /уже не ждёт решения \(done\)/);
+    assert.equal(registry.items[0].status, 'active');
+
+    // A week later the daily check asks whether to keep it; Keep stops the reviews.
+    const nodePath = require('node:path');
+    const store = nodePath.join(workspace, 'state', 'dna-light');
+    const { writeRegistry } = require('../src/registry');
+    writeRegistry(store, { ...registry, items: [{ ...registry.items[0], reviewBy: '2000-01-01' }] });
+    require('node:fs').writeFileSync(nodePath.join(store, 'maintenance.json'),
+      JSON.stringify({ lastWeekly: new Date().toISOString() }));
+    runs.length = 0;
+    await adapter.maintenanceTick();
+    if (new Date().getHours() >= 10) {
+      assert.match(runs[0].task, /phase: verify/);
+      const review = posts.at(-1);
+      assert.match(review.notice.text, /Оставить насовсем или откатить/);
+      assert.deepEqual(review.notice.presentation.blocks[0].buttons.map(item => item.action.value),
+        ['dnalight:keep:' + id, 'dnalight:undo:' + id]);
+    }
+    const keep = button('dnalight:keep:' + id);
+    await adapter.onButton(keep.ctx);
+    assert.match(keep.replies[0], /Оставлено насовсем/);
+    const redo = button('dnalight:redo:' + id);
+    await adapter.onButton(redo.ctx);
+    assert.match(redo.replies[0], /уже не ждёт решения/);
   } finally { cleanup(); }
 });
 

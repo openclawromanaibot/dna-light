@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { extractJson } = require('./opencode');
 const { investigatorConfig } = require('./investigator');
+const { readRegistry, writeRegistry, writeJson, reviewDate } = require('./registry');
 
 const STORE_VERSION = 2;
 const MAX_PLANS = 50;
@@ -69,13 +70,14 @@ function buildPlanTask({ plan, workspace, agentId, docsDir }) {
   ].join('\n');
 }
 
-function buildApplyTask({ plan, workspace, agentId, backupDir, docsDir }) {
+function buildApplyTask({ plan, workspace, agentId, backupDir, docsDir, workDir }) {
   const approved = plan.current;
   return [
     '# DNA remediation - phase: apply',
     '',
     'Load the skill `' + SKILL + '` and follow its apply phase. The owner approved the plan below.',
-    'Backup folder: `' + backupDir + '`. OpenClaw docs: `' + docsDir + '`.',
+    'Backup folder: `' + backupDir + '`. Work folder (clones go here): `' + workDir + '`.',
+    'OpenClaw docs: `' + docsDir + '`.',
     '',
     ...incidentBlock(plan, workspace, agentId),
     '',
@@ -133,8 +135,9 @@ const parseReport = text => {
 function createActions(options) {
   const now = options.now ?? Date.now;
   const homeDir = options.homeDir ?? os.homedir();
-  const docsDir = options.docsDir ?? path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs');
-  let running = null;
+  const docsDir = options.docsDir ?? defaultDocsDir(homeDir);
+  // One run that may change the system at a time, shared with the daily maintenance.
+  const lock = options.lock ?? createLock();
 
   const dir = () => options.storeDir();
   const storeFile = () => { const base = dir(); return base ? path.join(base, 'actions.json') : null; };
@@ -144,12 +147,6 @@ function createActions(options) {
       if (value?.version === STORE_VERSION && Array.isArray(value.plans)) return value;
     } catch { /* missing or corrupt: start empty */ }
     return { version: STORE_VERSION, plans: [] };
-  };
-  const writeJson = (file, value) => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-    fs.renameSync(temp, file);
   };
   const write = (file, store) => {
     const cutoff = now() - PLAN_TTL_MS;
@@ -165,10 +162,12 @@ function createActions(options) {
     return plan ?? null;
   };
   const workspaceOf = file => path.resolve(path.dirname(file), '..', '..');
+  const workDirOf = (file, plan, phase) =>
+    path.join(path.dirname(file), 'opencode', phase + '-' + plan.id + '-' + plan.revisions.length);
   const run = (file, plan, phase, input) => options.runOpenCode({
     ...input,
     cwd: phase === 'plan' ? workspaceOf(file) : homeDir,
-    workDir: path.join(path.dirname(file), 'opencode', phase + '-' + plan.id + '-' + plan.revisions.length),
+    workDir: workDirOf(file, plan, phase),
     title: 'dna-' + phase + '-' + plan.id,
     model: options.opencode?.model,
     command: options.opencode?.command,
@@ -221,14 +220,13 @@ function createActions(options) {
     const record = read(file).plans.find(item => item.id === id);
     if (!record) return { ok: false, reason: 'unknown-plan' };
     if (record.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + record.status };
-    if (running) return { ok: false, reason: 'action-busy' };
-
-    running = id;
+    if (!lock.take(id)) return { ok: false, reason: 'action-busy' };
     try {
       update(file, id, { status: 'running', startedAt: new Date(now()).toISOString() });
       const backupDir = path.join(homeDir, '.openclaw', 'backups', 'dna-actions', id);
       const result = await run(file, record, 'apply', {
-        task: buildApplyTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, backupDir, docsDir }),
+        task: buildApplyTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, backupDir, docsDir,
+          workDir: workDirOf(file, record, 'apply') }),
         config: applyConfig(workspaceOf(file)),
         timeoutMs: options.opencode?.timeoutMs ?? 30 * 60 * 1000,
         auto: true,
@@ -242,24 +240,49 @@ function createActions(options) {
       if (status === 'done') recordGuardrail(file, final, backupDir);
       return { ok: true, plan: final, backupDir };
     } finally {
-      running = null;
+      lock.release(id);
     }
   };
 
   // Every applied remedy is listed with what it protects, where it lives and how to undo it.
+  // The daily maintenance checks it on the live system and asks the owner to review it after a week.
   const recordGuardrail = (file, plan, backupDir) => {
-    const registry = path.join(path.dirname(file), 'guardrails.json');
-    let value;
-    try { value = JSON.parse(fs.readFileSync(registry, 'utf8')); } catch { value = null; }
-    if (!value || !Array.isArray(value.items)) value = { version: 1, items: [] };
-    value.items.push({
-      id: plan.id, kind: plan.kind, at: plan.endedAt, problem: plan.current.problem,
-      instruction: plan.file ? { file: plan.file, quote: plan.quote } : null,
-      fixedLive: plan.report.fixedLive, changes: plan.report.changes, pr: plan.report.pr,
-      rollback: plan.report.rollbackSteps || plan.report.rollback, backupDir,
-      reviewBy: new Date(now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-    });
-    try { writeJson(registry, value); } catch { /* the plan record still holds the report */ }
+    const storeDir = path.dirname(file);
+    try {
+      const value = readRegistry(storeDir);
+      value.items = value.items.filter(item => item.id !== plan.id);
+      value.items.push({
+        id: plan.id, kind: plan.kind, at: plan.endedAt, status: plan.report.fixedLive ? 'active' : 'pending',
+        sessionKey: plan.sessionKey, problem: plan.current.problem,
+        instruction: plan.file ? { file: plan.file, quote: plan.quote } : null,
+        fixedLive: plan.report.fixedLive, changes: plan.report.changes, pr: plan.report.pr,
+        rollback: plan.report.rollbackSteps || plan.report.rollback, backupDir,
+        check: plan.current.check, summary: plan.report.summary,
+        // Kept so a remedy that stopped working can be applied again without a new plan.
+        incident: { kind: plan.kind, file: plan.file, quote: plan.quote, summary: plan.summary, cause: plan.cause,
+          facts: plan.facts, action: plan.action },
+        plan: plan.current,
+        reviewBy: reviewDate(now()),
+      });
+      writeRegistry(storeDir, value);
+    } catch { /* the plan record still holds the report */ }
+  };
+
+  /** Runs left 'running' by a gateway restart can never finish: mark them failed. */
+  const sweep = (maxAgeMs = (options.opencode?.timeoutMs ?? 30 * 60 * 1000) + 30 * 60 * 1000) => {
+    const file = storeFile();
+    if (!file) return 0;
+    const store = read(file);
+    let count = 0;
+    for (const plan of store.plans) {
+      if (plan.status === 'running' && !lock.holds(plan.id) &&
+          now() - Date.parse(plan.startedAt ?? plan.at) > maxAgeMs) {
+        Object.assign(plan, { status: 'failed', reason: 'interrupted', endedAt: new Date(now()).toISOString() });
+        count += 1;
+      }
+    }
+    if (count) write(file, store);
+    return count;
   };
 
   /** Owner tapped Reject: wait for feedback. */
@@ -300,7 +323,21 @@ function createActions(options) {
     return file && ID.test(id) ? read(file).plans.find(item => item.id === id) ?? null : null;
   };
 
-  return { propose, plan, approve, reject, awaitingFeedback, feedback, get };
+  return { propose, plan, approve, reject, awaitingFeedback, feedback, get, sweep, lock };
 }
 
-module.exports = { createActions, buildPlanTask, buildApplyTask, parsePlan, parseReport, applyConfig, planConfig, SKILL };
+const defaultDocsDir = homeDir => path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs');
+
+/** A single-holder lock for runs that may change the system. */
+const createLock = () => {
+  let holder = null;
+  return {
+    take: id => { if (holder) return false; holder = id; return true; },
+    release: id => { if (holder === id) holder = null; },
+    holds: id => holder === id,
+    busy: () => holder !== null,
+  };
+};
+
+module.exports = { createActions, createLock, buildPlanTask, buildApplyTask, parsePlan, parseReport, applyConfig,
+  planConfig, defaultDocsDir, SKILL };

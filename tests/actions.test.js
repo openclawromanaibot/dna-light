@@ -52,6 +52,10 @@ test('propose -> plan (read-only, skill) -> approve (auto) -> done, recorded in 
     const registry = JSON.parse(fs.readFileSync(path.join(root, 'ws', 'state', 'dna-light', 'guardrails.json'), 'utf8'));
     assert.deepEqual([registry.items[0].id, registry.items[0].kind, registry.items[0].instruction], [id, 'fix', null]);
     assert.match(registry.items[0].reviewBy, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(registry.items[0].status, 'pending');
+    assert.ok(Date.parse(registry.items[0].reviewBy) - Date.parse(registry.items[0].at.slice(0, 10)) <= 7 * 864e5);
+    assert.deepEqual(registry.items[0].plan.plan, ['Загрузить хуки.']);
+    assert.match(runs[1].task, /Work folder \(clones go here\): `[^`]*opencode[\\/]apply-/);
     assert.equal((await actions.approve(id)).reason, 'plan-done');
   } finally { cleanup(); }
 });
