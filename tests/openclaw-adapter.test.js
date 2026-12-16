@@ -284,7 +284,7 @@ const setupFlow = () => {
       return { ok: true, text: JSON.stringify(verdictJson) };
     }
     if (input.title.startsWith('dna-plan-')) return { ok: true, text: JSON.stringify(plans.shift()) };
-    return { ok: true, text: JSON.stringify({ done: true, summary: 'Хук добавлен, проверка прошла.', pr: '',
+    return { ok: true, text: JSON.stringify({ done: true, fixed_live: true, summary: 'Хук добавлен, проверка прошла.', pr: '',
       changes: [{ path: 'x', what: 'y' }], backups: [], rollback: 'Убрать хук.', verification: 'ok' }) };
   };
   const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent,
@@ -369,7 +369,7 @@ test('reject asks for feedback, the next owner message is claimed and re-planned
     assert.match(apply.task, /phase: apply/);
     assert.match(apply.task, /Запретить ответ без проверки в политике/);
     assert.equal(apply.config.permission.edit['*dna-light*'], 'deny');
-    assert.match(posts.at(-1).notice.text, /^✅ DNA: ограничение [a-f0-9]{8} готово\.\nХук добавлен, проверка прошла\./);
+    assert.match(posts.at(-1).notice.text, /^✅ DNA: Ограничение [a-f0-9]{8} готово, сбой устранён\.\nХук добавлен, проверка прошла\./);
 
     const registry = JSON.parse(require('node:fs').readFileSync(
       require('node:path').join(workspace, 'state', 'dna-light', 'guardrails.json'), 'utf8'));
