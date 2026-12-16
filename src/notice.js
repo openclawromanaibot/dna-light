@@ -129,7 +129,7 @@ function renderPlanNotice({ plan, verdict }) {
   if (current.kind === 'none') {
     return { text: [...lines, '', 'ℹ️ Делать ничего не нужно. Инцидент закрыт.'].join('\n') };
   }
-  lines.push('', '🛠 План:', ...current.plan.map((step, index) => (index + 1) + '. ' + clipped(step, 200)));
+  lines.push('', '🛠 План:', ...current.plan.map((step, index) => (index + 1) + '. ' + clipped(step, 300)));
   if (current.check) lines.push('✔️ Проверка: ' + clipped(current.check, 300));
   if (current.rollback) lines.push('↩️ Откат: ' + clipped(current.rollback, 300));
   const id = safeId(plan.id);
@@ -142,20 +142,22 @@ function renderPlanNotice({ plan, verdict }) {
   };
 }
 
-/** Notice for a finished apply run. */
-function renderActionNotice({ id, plan, reason, backupDir }) {
-  if (!plan) return '⚠️ DNA: исправление ' + id + ' не запущено — ' + reasonText(reason) + '.';
+/** Notice for a finished apply run. Plain Russian; commands and paths stay in actions.json. */
+function renderActionNotice({ id, plan, reason }) {
+  const what = plan?.kind === 'enforce' ? 'Ограничение ' : 'Исправление ';
+  if (!plan) return '⚠️ DNA: ' + what.toLowerCase() + id + ' не запущено — ' + reasonText(reason) + '.';
   const report = plan.report;
   if (plan.status === 'failed' || !report) {
-    return '⚠️ DNA: исправление ' + id + ' не выполнено — ' + reasonText(plan.reason) + '.\nРезервные копии: ' + backupDir;
+    return '⚠️ DNA: ' + what.toLowerCase() + id + ' не выполнено — ' + reasonText(plan.reason) + '. Изменения откатываются из копий.';
   }
+  const head = !report.done ? '⚠️ DNA: ' + what + id + ' не выполнено.'
+    : report.fixedLive ? '✅ DNA: ' + what + id + ' готово, сбой устранён.'
+      : '⏳ DNA: ' + what + id + ' подготовлено, но сбой ещё не устранён.';
   return [
-    (report.done ? '✅ DNA: ' : '⚠️ DNA: ') + (plan.kind === 'fix' ? 'исправление ' : 'ограничение ') + id +
-      (report.done ? ' готово.' : ' не выполнено.'),
+    head,
     clipped(report.summary, 400),
-    report.pr ? '🔗 PR: ' + report.pr + ' — его нужно слить.' : '',
+    report.pr ? '🔗 PR открыт, ждёт ревью: ' + report.pr : '',
     report.done && report.rollback ? '↩️ Откат: ' + clipped(report.rollback, 300) : '',
-    report.changes.length ? '💾 Копии до изменений: ' + backupDir : '',
   ].filter(Boolean).join('\n');
 }
 

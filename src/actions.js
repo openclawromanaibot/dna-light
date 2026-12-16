@@ -92,7 +92,7 @@ const parsePlan = text => {
     kind: value.kind,
     problem: clip(value.problem, 300),
     cause: clip(value.cause, 300),
-    plan: (Array.isArray(value.plan) ? value.plan : []).map(step => clip(step, 200)).filter(Boolean).slice(0, 5),
+    plan: (Array.isArray(value.plan) ? value.plan : []).map(step => clip(step, 300)).filter(Boolean).slice(0, 5),
     check: clip(value.check, 300),
     rollback: clip(value.rollback, 300),
     details: clip(value.details, 1500),
@@ -109,12 +109,14 @@ const parseReport = text => {
     ok: true,
     value: {
       done: value.done,
+      fixedLive: value.done === true && value.fixed_live === true,
       summary: clip(value.summary, 400),
       pr: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(pr) ? pr : '',
       changes: (Array.isArray(value.changes) ? value.changes : []).slice(0, 12)
         .map(change => ({ path: clip(change?.path, 260), what: clip(change?.what, 200) })),
       backups: (Array.isArray(value.backups) ? value.backups : []).slice(0, 12).map(item => clip(item, 260)),
-      rollback: clip(value.rollback, 600),
+      rollback: clip(value.rollback, 300),
+      rollbackSteps: clip(value.rollback_steps, 1000),
       verification: clip(value.verification, 600),
     },
   };
@@ -253,7 +255,8 @@ function createActions(options) {
     value.items.push({
       id: plan.id, kind: plan.kind, at: plan.endedAt, problem: plan.current.problem,
       instruction: plan.file ? { file: plan.file, quote: plan.quote } : null,
-      changes: plan.report.changes, pr: plan.report.pr, rollback: plan.report.rollback, backupDir,
+      fixedLive: plan.report.fixedLive, changes: plan.report.changes, pr: plan.report.pr,
+      rollback: plan.report.rollbackSteps || plan.report.rollback, backupDir,
       reviewBy: new Date(now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
     });
     try { writeJson(registry, value); } catch { /* the plan record still holds the report */ }

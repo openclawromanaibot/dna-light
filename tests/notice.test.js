@@ -68,16 +68,21 @@ test('no notice for redelivered or unauthenticated messages', () => {
   assert.equal(renderNotice(null), null);
 });
 
-test('action report: summary, PR, rollback and backups', () => {
-  const text = renderActionNotice({ id: 'abcd1234', backupDir: 'C:\\b\\abcd1234', plan: {
-    status: 'done', kind: 'fix',
-    report: { done: true, summary: 'Хуки ревью снова загружаются.', pr: 'https://github.com/o/r/pull/7',
-      changes: [{ path: 'C:\\x\\openclaw.json', what: 'hooks dir' }], backups: [], rollback: 'Вернуть копию.', verification: 'ok' } } });
-  assert.match(text, /^✅ DNA: исправление abcd1234 готово\.\nХуки ревью снова загружаются\./);
-  assert.match(text, /🔗 PR: https:\/\/github\.com\/o\/r\/pull\/7 — его нужно слить\./);
-  assert.match(text, /↩️ Откат: Вернуть копию\./);
-  assert.match(text, /💾 Копии до изменений: C:\\b\\abcd1234/);
+test('action report: live fix, prepared-not-live and failure, in plain words without paths', () => {
+  const report = { done: true, fixedLive: true, summary: 'Хуки ревью снова загружаются.', pr: '',
+    changes: [{ path: 'C:\\x\\openclaw.json', what: 'hooks dir' }], backups: [], rollback: 'Вернуть прежние настройки.',
+    rollbackSteps: 'copy C:\\b\\openclaw.json back', verification: 'ok' };
+  const live = renderActionNotice({ id: 'abcd1234', backupDir: 'C:\\b', plan: { status: 'done', kind: 'fix', report } });
+  assert.equal(live, '✅ DNA: Исправление abcd1234 готово, сбой устранён.\nХуки ревью снова загружаются.\n↩️ Откат: Вернуть прежние настройки.');
+  assert.doesNotMatch(live, /C:\\|нужно слить/);
+
+  const pending = renderActionNotice({ id: 'abcd1234', plan: { status: 'done', kind: 'fix',
+    report: { ...report, fixedLive: false, pr: 'https://github.com/o/r/pull/7', summary: 'Код поправлен в PR.' } } });
+  assert.match(pending, /^⏳ DNA: Исправление abcd1234 подготовлено, но сбой ещё не устранён\.\nКод поправлен в PR\.\n🔗 PR открыт, ждёт ревью: https:\/\/github\.com\/o\/r\/pull\/7/);
+
+  assert.match(renderActionNotice({ id: 'abcd1234', plan: { status: 'not-done', kind: 'enforce', report: { ...report, done: false, fixedLive: false } } }),
+    /^⚠️ DNA: Ограничение abcd1234 не выполнено\./);
   assert.match(renderActionNotice({ id: 'abcd1234', plan: null, reason: 'action-busy' }), /не запущено — уже выполняется другое действие/);
-  assert.match(renderActionNotice({ id: 'abcd1234', backupDir: 'b', plan: { status: 'failed', reason: 'opencode-timeout', report: null } }),
-    /не выполнено — OpenCode не уложился|не выполнено — /);
+  assert.match(renderActionNotice({ id: 'abcd1234', plan: { status: 'failed', reason: 'opencode-timeout', report: null } }),
+    /не выполнено — OpenCode не уложился во время/);
 });

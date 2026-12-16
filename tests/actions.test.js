@@ -119,4 +119,7 @@ test('policies and parsing', () => {
   assert.equal(parsePlan(JSON.stringify({ ...plan, plan: [] })).ok, false);
   assert.equal(parsePlan(JSON.stringify({ ...plan, plan: ['1', '2', '3', '4', '5', '6'] })).value.plan.length, 5);
   assert.equal(parseReport(JSON.stringify({ ...report, pr: 'javascript:alert(1)' })).value.pr, '');
+  assert.equal(parseReport(JSON.stringify(report)).value.fixedLive, false);
+  assert.equal(parseReport(JSON.stringify({ ...report, fixed_live: true })).value.fixedLive, true);
+  assert.equal(parseReport(JSON.stringify({ ...report, done: false, fixed_live: true })).value.fixedLive, false);
 });
