@@ -4,6 +4,13 @@ const { isIncidentMessage } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
+const { renderNotice, renderEnforcementNotice } = require('./notice');
+const { runOpenCode } = require('./opencode');
+const { buildInvestigationTask, parseVerdict, investigatorConfig } = require('./investigator');
+const { createEnforcement } = require('./enforcement');
+const { collectFacts, gatewayLogPath } = require('./facts');
+const path = require('node:path');
+const os = require('node:os');
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_SEEN_MESSAGES = 500;
@@ -76,6 +83,11 @@ const ownerAllowed = (api, source) => {
 function createOpenClawAdapter({
   api, agentId, analyze = runIncident, now = Date.now,
   bridge = createDnaLifecycleBridge({ api, agentId }),
+  opencode = {}, runAgent = runOpenCode, facts = collectFacts, homeDir = os.homedir(),
+  enforcement = createEnforcement({
+    agentId, now, homeDir, opencode, runOpenCode: runAgent,
+    storeDir: () => { const root = bridge.workspaceRoot?.(); return root ? path.join(root, 'state', 'dna-light') : null; },
+  }),
 }) {
   const pending = new Map();
   const background = new Set();
@@ -110,6 +122,46 @@ function createOpenClawAdapter({
     pending.set(source.sessionKey, queue);
   };
 
+  const captureGeneration = async sessionKey => {
+    try {
+      const capture = api.runtime?.system?.captureSessionGeneration;
+      return typeof capture === 'function' ? await capture({ agentId, sessionKey }) ?? null : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Post a notice to the owner's chat through the documented session-notice API.
+  // Delivery is best effort: it never changes the outcome it reports.
+  const postNotice = async (generation, text, data, idempotencyKey) => {
+    let outcome;
+    try {
+      const post = api.runtime?.system?.postSessionNotice;
+      if (!generation || typeof post !== 'function') {
+        outcome = { status: 'failed', stage: 'capture' };
+      } else {
+        const posted = await post({
+          generation, notice: { type: data.type, text, data }, idempotencyKey, deliver: {},
+        });
+        outcome = { status: posted?.status ?? 'failed', delivered: posted?.delivered === true,
+          reason: posted?.reason ?? posted?.stage ?? null };
+      }
+    } catch {
+      outcome = { status: 'failed', stage: 'post' };
+    }
+    api.logger?.info?.('dna-light incident notice: ' + JSON.stringify(outcome));
+  };
+
+  const notifyOwner = async (generation, result, ref) => {
+    const text = renderNotice(result);
+    if (!text) return;
+    await postNotice(generation, text, {
+      type: 'incident-result', ok: result.ok === true, stage: result.stage ?? null, reason: result.reason ?? null,
+      verdict: result.verdict?.verdict ?? null, status: result.activation?.status ?? null,
+      proposalId: result.activation?.proposalId ?? null, enforcementId: result.enforcement?.id ?? null,
+    }, 'dna-light:' + ref);
+  };
+
   const processIncident = async (item, runtimeLog) => {
     const { source, content } = item;
     const logRef = 'turn:' + source.sessionKey + ':' + source.messageId;
@@ -124,35 +176,48 @@ function createOpenClawAdapter({
         return { ok: true, ownerId: source.channelId + ':' + source.senderId, logRef };
       },
       readRuntimeLog: async requested => requested === logRef ? runtimeLog : null,
-      complete: async request => {
-        if (!await bridge.beforeProviderCall()) throw new Error('provider-budget-exhausted');
-        const response = await api.runtime.llm.complete(request);
-        if (!response || typeof response !== 'object' ||
-            typeof response.text !== 'string' || response.text.length > 1024 * 1024 ||
-            response.stopReason === 'error' || response.stopReason === 'length') {
-          throw new Error('invalid-host-model-completion');
-        }
-        return response.text;
+      // The investigator: OpenCode with read-only file access, charged once to the DNA budget.
+      investigate: async ({ message, log, context }) => {
+        if (!await bridge.beforeProviderCall()) return { ok: false, reason: 'provider-budget-exhausted' };
+        const workspace = bridge.workspaceRoot?.();
+        if (!workspace) return { ok: false, reason: 'dna-lifecycle-unavailable' };
+        const task = buildInvestigationTask({
+          message, turnLog: log, facts: await facts(), workspace, logPath: gatewayLogPath(homeDir), agentId, context,
+        });
+        const run = await runAgent({
+          task, config: investigatorConfig(), cwd: workspace,
+          workDir: path.join(workspace, 'state', 'dna-light', 'opencode', 'investigate-' + ref.slice(0, 16)),
+          title: 'dna-investigate-' + ref.slice(0, 16), timeoutMs: opencode.investigateTimeoutMs ?? 15 * 60 * 1000,
+          model: opencode.investigatorModel, command: opencode.command,
+        });
+        if (!run.ok) return run;
+        return parseVerdict(run.text, { workspace, context });
       },
+      proposeEnforcement: async verdict => enforcement.propose({ verdict, ref }),
       // Refuses (before any model call) unless the DNA lifecycle and a granted skill are available.
       preflightL2: async () => bridge.preflight({ ref }),
-      applyL2: async analysis => bridge.apply({
-        analysis, ref, evidence: content + '\n' + runtimeLog, ownerStillAllowed,
+      applyL2: async rule => bridge.apply({
+        analysis: rule, ref, evidence: content + '\n' + runtimeLog, ownerStillAllowed,
       }),
     };
 
+    // Capture the session before the work so a reset session gets no stale notice.
+    const generation = await captureGeneration(source.sessionKey);
     const result = await analyze({ event: { content }, host });
     const activation = result.activation ?? {};
     api.logger?.info?.('dna-light incident run: ' + JSON.stringify({
       ok: result.ok === true,
       stage: result.stage ?? 'analysis',
       reason: result.reason ?? null,
+      verdict: result.verdict?.verdict ?? null,
+      enforcementId: result.enforcement?.id ?? null,
       status: activation.status ?? null,
       incidentId: activation.incidentId ?? null,
       proposalId: activation.proposalId ?? null,
       sessionKey: source.sessionKey,
       messageId: source.messageId,
     }));
+    await notifyOwner(generation, result, ref);
     return result;
   };
 
@@ -190,9 +255,45 @@ function createOpenClawAdapter({
     task.finally(() => background.delete(task));
   };
 
+  /**
+   * `/dnaenforce <id>`: the owner's confirmation that starts an enforcement plan.
+   * Answers at once; the OpenCode report arrives later as a session notice.
+   */
+  const onEnforceCommand = async ctx => {
+    const source = { channelId: ctx?.channel, senderId: ctx?.senderId };
+    const isOwner = ctx?.senderIsOwner !== false && typeof source.channelId === 'string' &&
+      typeof source.senderId === 'string' && ownerAllowed(api, source);
+    if (!isOwner) return { text: 'Команда доступна только владельцу.' };
+    const id = String(ctx?.args ?? '').trim().toLowerCase();
+    if (!/^[a-f0-9]{8}$/.test(id)) return { text: 'Использование: /dnaenforce <id из уведомления DNA Light>' };
+    const plan = enforcement.get(id);
+    if (!plan) return { text: 'План принуждения ' + id + ' не найден (планы хранятся 7 дней).' };
+    if (plan.status !== 'awaiting-owner') return { text: 'План ' + id + ' уже в статусе ' + plan.status + '.' };
+    try {
+      ctx.assertOwnerCurrent?.();
+    } catch {
+      return { text: 'Команда доступна только владельцу.' };
+    }
+    const sessionKey = typeof ctx.sessionKey === 'string' && ctx.sessionKey.startsWith('agent:' + agentId + ':')
+      ? ctx.sessionKey : 'agent:' + agentId + ':main';
+    const generation = await captureGeneration(sessionKey);
+    const task = enforcement.execute(id).then(async result => {
+      api.logger?.info?.('dna-light enforcement run: ' + JSON.stringify({
+        id, ok: result.ok, status: result.plan?.status ?? null, reason: result.reason ?? result.plan?.reason ?? null,
+      }));
+      await postNotice(generation, renderEnforcementNotice({ id, ...result }), {
+        type: 'enforcement-result', id, status: result.plan?.status ?? null,
+      }, 'dna-light:enforce:' + id);
+    }).catch(() => api.logger?.warn?.('dna-light enforcement failed safely'));
+    background.add(task);
+    task.finally(() => background.delete(task));
+    return { text: 'Запускаю принуждение ' + id + ' через OpenCode. Отчёт придёт сюда.' };
+  };
+
   return {
     onMessageReceived,
     onAgentEnd,
+    onEnforceCommand,
     waitForBackground: () => Promise.all([...background]),
   };
 }

@@ -1,7 +1,7 @@
 {
   "id": "dna-light",
   "name": "DNA Light",
-  "description": "Minimal incident-to-L2 improvement loop for OpenClaw",
+  "description": "Owner incidents: investigate, then add a rule through the DNA lifecycle or propose infrastructure enforcement",
   "activation": {
     "onStartup": true
   },
@@ -17,6 +17,37 @@
         "minLength": 1,
         "maxLength": 100,
         "pattern": "^[A-Za-z0-9._:-]{1,100}$"
+      },
+      "opencode": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "investigatorModel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "investigateTimeoutMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 3600000
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 7200000
+          }
+        }
       }
     }
   }
