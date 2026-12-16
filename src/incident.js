@@ -35,10 +35,14 @@ const INCIDENT_MARKERS = new Set([
   'инсидент',
 ]);
 
+/**
+ * The marker must open a line ("инцидент", "инцидент: ..."), so a message that
+ * merely mentions an incident ("the incident is already recorded") is not one.
+ */
 const isIncidentMessage = value =>
   typeof value === 'string' &&
-  (value.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) || [])
-    .some(word => INCIDENT_MARKERS.has(word));
+  value.toLocaleLowerCase().split(/\r?\n/)
+    .some(line => INCIDENT_MARKERS.has((line.match(/^[^\p{L}\p{N}]*([\p{L}\p{N}_]+)/u) || [])[1]));
 
 const boundedText = (value, limit, fromEnd = false) => {
   if (typeof value !== 'string') return '';

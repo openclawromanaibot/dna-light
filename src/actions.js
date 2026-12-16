@@ -32,6 +32,54 @@ const enforcerConfig = workspace => ({
   },
 });
 
+const investigation = plan => [
+  '## Investigation',
+  'What happened: ' + plan.summary,
+  'Cause (the investigator could only read files; verify it): ' + plan.cause,
+  ...plan.facts.map(fact => '- ' + fact),
+  plan.action ? 'Suggested action: ' + plan.action : '',
+];
+
+const outputSpec = [
+  '## Output',
+  'Finish with one JSON object and nothing after it:',
+  '{"done": true|false, "summary": "in Russian, for the owner: what you found and did, 1-3 plain sentences, max 400 chars",',
+  ' "changes": [{"path": "...", "what": "..."}], "pr": "pull request URL or \"\"", "backups": ["..."],',
+  ' "rollback": "exact steps to undo, max 600 chars", "verification": "what you checked and the result, max 600 chars"}',
+];
+
+/** Task for a defect: verify the real cause on the live host, then fix it so it does not recur. */
+function buildFixTask({ plan, workspace, agentId, backupDir, docsDir }) {
+  return [
+    '# Fix a defect',
+    '',
+    'You are the engineer on duty on this Windows host. The owner approved this task.',
+    'The owner reported an incident about the OpenClaw agent `' + agentId + '` ("Claw", workspace `' + workspace + '`).',
+    'An investigation classified it as a defect in code, configuration or infrastructure. Fix it so it does not recur.',
+    '',
+    ...investigation(plan),
+    '',
+    '## How',
+    '1. Verify the cause on the live host first: you can run commands (for example `openclaw hooks list`,',
+    '   `openclaw plugins list`, `openclaw logs`), read code and config. If the real cause differs, fix the real cause.',
+    '2. Choose the smallest fix that removes the cause. Use only documented OpenClaw features; the docs are in `' + docsDir + '`.',
+    '3. Host files and configuration (outside git working trees): copy every file you change into `' + backupDir + '`',
+    '   first (keep the relative layout), then change it. Prefer config hot reload over restarting the gateway.',
+    '4. Code that lives in a git repository: never edit deployed or release copies. Make the change in a clone of the',
+    '   repository on a new branch, run its tests, push the branch and open a pull request with `gh pr create`',
+    '   following the repository\'s CONVENTION.md if it has one. Never merge it.',
+    '5. Verify: show that the failure no longer happens (or, for a pull request, that its tests pass).',
+    '',
+    '## Limits',
+    '- Do not edit the agent\'s instructions (AGENTS.md, skills, instructions): rules change only through DNA.',
+    '- Do not modify the DNA plugins (`dna-light`, `dna-evolution-review`) or weaken any security control.',
+    '- Do not read or print credentials.',
+    '- If no safe fix is possible, change nothing and explain why.',
+    '',
+    ...outputSpec,
+  ].filter(line => line !== null).join('\n');
+}
+
 function buildEnforcementTask({ plan, workspace, agentId, backupDir, docsDir }) {
   return [
     '# Infrastructure enforcement',
@@ -45,10 +93,7 @@ function buildEnforcementTask({ plan, workspace, agentId, backupDir, docsDir }) 
     'File: `' + path.join(workspace, plan.file) + '`',
     '> ' + plan.quote,
     '',
-    '## Investigation',
-    'What happened: ' + plan.summary,
-    'Cause: ' + plan.cause,
-    ...plan.facts.map(fact => '- ' + fact),
+    ...investigation(plan),
     '',
     '## How',
     '1. Read the instruction in context and work out which concrete agent action or message the guardrail must stop or check.',
@@ -66,10 +111,7 @@ function buildEnforcementTask({ plan, workspace, agentId, backupDir, docsDir }) 
     '- Do not commit or push to any git repository; do not read or print credentials.',
     '- If no safe guardrail is possible, change nothing and explain why.',
     '',
-    '## Output',
-    'Finish with one JSON object and nothing after it:',
-    '{"done": true|false, "summary": "what you did, max 600 chars", "changes": [{"path": "...", "what": "..."}],',
-    ' "backups": ["..."], "rollback": "exact steps to undo, max 600 chars", "verification": "what you checked and the result, max 600 chars"}',
+    ...outputSpec,
   ].join('\n');
 }
 
@@ -80,7 +122,8 @@ const parseReport = text => {
     ok: true,
     value: {
       done: value.done,
-      summary: clip(value.summary, 600),
+      summary: clip(value.summary, 400),
+      pr: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(clip(value.pr, 200)) ? clip(value.pr, 200) : '',
       changes: (Array.isArray(value.changes) ? value.changes : []).slice(0, 12)
         .map(change => ({ path: clip(change?.path, 260), what: clip(change?.what, 200) })),
       backups: (Array.isArray(value.backups) ? value.backups : []).slice(0, 12).map(item => clip(item, 260)),
@@ -91,19 +134,20 @@ const parseReport = text => {
 };
 
 /**
- * Enforcement plans: proposed after a verified violation, executed by OpenCode
- * only after the owner confirms with `/dnaenforce <id>`.
+ * Action plans, executed by OpenCode only after the owner confirms with `/dnafix <id>`:
+ *   enforce: a host guardrail after a verified violation of an existing instruction;
+ *   fix:     a fix of a defect in code, configuration or infrastructure.
  * @param {{storeDir:()=>string|null, runOpenCode:Function, agentId:string, now?:()=>number,
  *   homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number}}} options
  */
-function createEnforcement(options) {
+function createActions(options) {
   const now = options.now ?? Date.now;
   const homeDir = options.homeDir ?? os.homedir();
   let running = null;
 
   const storeFile = () => {
     const dir = options.storeDir();
-    return dir ? path.join(dir, 'enforcement.json') : null;
+    return dir ? path.join(dir, 'actions.json') : null;
   };
   const read = file => {
     try {
@@ -129,48 +173,51 @@ function createEnforcement(options) {
     return plan;
   };
 
-  /** Record a plan for a verified violation; returns its id (stable per incident). */
+  /** Record a plan for a verified violation or a defect; returns its id (stable per incident). */
   const propose = ({ verdict, ref }) => {
     const file = storeFile();
-    if (!file) return { ok: false, reason: 'enforcement-store-unavailable' };
-    const id = crypto.createHash('sha256').update(ref + '\n' + verdict.violated.file + '\n' + verdict.violated.quote)
+    if (!file) return { ok: false, reason: 'action-store-unavailable' };
+    const kind = verdict.verdict === 'rule-violated' ? 'enforce' : 'fix';
+    const violated = verdict.violated ?? { file: '', quote: '' };
+    const id = crypto.createHash('sha256').update(ref + '\n' + kind + '\n' + violated.file + '\n' + violated.quote)
       .digest('hex').slice(0, 8);
     const store = read(file);
     if (!store.plans.some(plan => plan.id === id)) {
       store.plans.push({
-        id, at: new Date(now()).toISOString(), status: 'awaiting-owner',
-        file: verdict.violated.file, quote: verdict.violated.quote,
+        id, kind, at: new Date(now()).toISOString(), status: 'awaiting-owner',
+        file: violated.file, quote: violated.quote, action: verdict.action ?? '',
         summary: verdict.summary, cause: verdict.cause, facts: verdict.facts, report: null,
       });
       write(file, store);
     }
-    return { ok: true, id };
+    return { ok: true, id, kind };
   };
 
   /** Run an approved plan. Resolves with the final plan state. */
   const execute = async id => {
     const file = storeFile();
-    if (!file) return { ok: false, reason: 'enforcement-store-unavailable' };
+    if (!file) return { ok: false, reason: 'action-store-unavailable' };
     if (!ID.test(id)) return { ok: false, reason: 'unknown-plan' };
     const plan = read(file).plans.find(item => item.id === id);
     if (!plan) return { ok: false, reason: 'unknown-plan' };
     if (plan.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + plan.status };
-    if (running) return { ok: false, reason: 'enforcement-busy' };
+    if (running) return { ok: false, reason: 'action-busy' };
 
     running = id;
     try {
       update(file, id, { status: 'running', startedAt: new Date(now()).toISOString() });
       const workspace = path.resolve(path.dirname(file), '..', '..');
-      const backupDir = path.join(homeDir, '.openclaw', 'backups', 'dna-enforcement', id);
+      const backupDir = path.join(homeDir, '.openclaw', 'backups', 'dna-actions', id);
+      const build = plan.kind === 'fix' ? buildFixTask : buildEnforcementTask;
       const result = await options.runOpenCode({
-        task: buildEnforcementTask({
+        task: build({
           plan, workspace, agentId: options.agentId, backupDir,
           docsDir: options.docsDir ?? path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs'),
         }),
         config: enforcerConfig(workspace),
         cwd: homeDir,
-        workDir: path.join(path.dirname(file), 'opencode', 'enforce-' + id),
-        title: 'dna-enforce-' + id,
+        workDir: path.join(path.dirname(file), 'opencode', (plan.kind ?? 'enforce') + '-' + id),
+        title: 'dna-' + (plan.kind ?? 'enforce') + '-' + id,
         timeoutMs: options.opencode?.timeoutMs ?? 30 * 60 * 1000,
         auto: true,
         model: options.opencode?.model,
@@ -196,4 +243,4 @@ function createEnforcement(options) {
   return { propose, execute, get };
 }
 
-module.exports = { createEnforcement, buildEnforcementTask, parseReport, enforcerConfig };
+module.exports = { createActions, buildEnforcementTask, buildFixTask, parseReport, enforcerConfig };

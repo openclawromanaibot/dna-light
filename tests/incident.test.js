@@ -10,10 +10,11 @@ const context = {
 };
 
 test('detects incident markers, including common misspellings', () => {
-  for (const text of ['incident: x', 'Инцидент', 'инцендент', 'Reply to bot\nincedent', 'инцедент тут']) {
+  for (const text of ['incident: x', 'Инцидент', 'инцендент', 'Reply to bot\nincedent', 'инцедент тут', '— Инцидент!']) {
     assert.equal(isIncidentMessage(text), true, text);
   }
-  for (const text of ['incidental remark', 'ordinary message', '', null]) {
+  for (const text of ['incidental remark', 'ordinary message', '', null,
+    'Ничего клонировать и сохранять не нужно, инцидент уже записан DNA.']) {
     assert.equal(isIncidentMessage(text), false, String(text));
   }
 });

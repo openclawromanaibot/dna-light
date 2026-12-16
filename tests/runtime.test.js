@@ -20,7 +20,7 @@ const makeHost = (overrides = {}) => {
     readRuntimeLog: async () => { calls.push('log'); return 'turn log'; },
     investigate: async () => { calls.push('investigate'); return { ok: true, value: verdicts['missing-rule'] }; },
     applyL2: async () => { calls.push('apply'); return { ok: true, status: 'recorded-awaiting-recurrence' }; },
-    proposeEnforcement: async () => { calls.push('enforce'); return { ok: true, id: 'abcd1234' }; },
+    proposeAction: async verdict => { calls.push('action'); return { ok: true, id: 'abcd1234', kind: verdict.verdict === 'defect' ? 'fix' : 'enforce' }; },
     ...overrides,
   };
   return { host, calls };
@@ -38,16 +38,24 @@ test('missing rule: investigated, then handed to the DNA lifecycle', async () =>
 test('violated rule: an enforcement plan is proposed, no rule is written', async () => {
   const { host, calls } = makeHost({ investigate: async () => ({ ok: true, value: verdicts['rule-violated'] }) });
   const result = await runIncident({ event, host });
-  assert.equal(result.stage, 'enforcement-proposed');
-  assert.equal(result.enforcement.id, 'abcd1234');
+  assert.equal(result.stage, 'action-proposed');
+  assert.deepEqual(result.action, { id: 'abcd1234', kind: 'enforce' });
   assert.ok(!calls.includes('apply'));
 });
 
-test('defect: reported only', async () => {
+test('defect: a fix plan is proposed, no rule is written', async () => {
   const { host, calls } = makeHost({ investigate: async () => ({ ok: true, value: verdicts.defect }) });
   const result = await runIncident({ event, host });
+  assert.equal(result.stage, 'action-proposed');
+  assert.deepEqual(result.action, { id: 'abcd1234', kind: 'fix' });
+  assert.ok(!calls.includes('apply'));
+});
+
+test('unclear: reported only', async () => {
+  const { host, calls } = makeHost({ investigate: async () => ({ ok: true, value: { ...verdicts.defect, verdict: 'unclear' } }) });
+  const result = await runIncident({ event, host });
   assert.equal(result.stage, 'reported');
-  assert.ok(!calls.includes('apply') && !calls.includes('enforce'));
+  assert.ok(!calls.includes('apply') && !calls.includes('action'));
 });
 
 test('no investigation without a marker, an owner or the DNA lifecycle', async () => {

@@ -65,9 +65,11 @@ test('preflight offers granted skills and refuses when authorization inputs are 
   const ready = await setup().bridge.preflight({ ref: ref(1) });
   assert.equal(ready.ok, true);
   assert.deepEqual(ready.context.targets, [{ slug: 'brief-communication', description: 'short replies' }]);
+  // The host's own owner-incident advisory may be off: DNA Light answers the marker alone.
+  assert.equal((await setup({ live: { ownerIncidentAdvisory: { enabled: false, agentId: 'claw' } } })
+    .bridge.preflight({ ref: ref(1) })).ok, true);
   for (const [live, reason] of [
     [{ l2ActivationGrants: [] }, 'no-granted-l2-skill'],
-    [{ ownerIncidentAdvisory: { enabled: false, agentId: 'claw' } }, 'owner-incident-processing-not-enabled'],
     [{ autoHandoffPolicy: { enabled: false } }, 'standing-policy-not-enabled'],
     [{ identityBinding: { agentId: 'claw', runtimeAgentId: 'other', workspace: '/x' } }, 'dna-identity-binding-mismatch'],
   ]) {
