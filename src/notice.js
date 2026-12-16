@@ -161,4 +161,76 @@ function renderActionNotice({ id, plan, reason }) {
   ].filter(Boolean).join('\n');
 }
 
-module.exports = { renderNotice, renderPlanNotice, renderActionNotice, CALLBACK };
+const buttons = (...items) => ({ blocks: [{ type: 'buttons', buttons: items.map(([label, op, id, style]) =>
+  ({ label, action: { type: 'callback', value: CALLBACK + ':' + op + ':' + safeId(id) }, style })) }] });
+
+const megabytes = bytes => (bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0);
+
+/**
+ * Notices of the daily check and the weekly cleanup.
+ * @param {{type:'fixed'|'lost'|'dropped'|'review'|'cleanup', item?:any, summary?:string, count?:number, bytes?:number}} event
+ * @returns {{text:string, presentation?:object}}
+ */
+function renderMaintenanceNotice(event) {
+  const item = event.item ?? {};
+  const id = safeId(item.id);
+  const what = item.kind === 'enforce' ? 'Ограничение ' : 'Исправление ';
+  const problem = clipped(item.problem, 300);
+  switch (event.type) {
+    case 'fixed':
+      return { text: ['✅ DNA: ' + what + id + ' заработало на живой системе.', problem, clipped(event.summary, 300),
+        '🗓 Через неделю спрошу, оставить ли его.'].filter(Boolean).join('\n') };
+    case 'lost':
+      return {
+        text: ['⚠️ DNA: ' + what + id + ' больше не действует.', problem, clipped(event.summary, 300),
+          'Вернуть его по уже одобренному плану?'].filter(Boolean).join('\n'),
+        presentation: buttons(['🔁 Вернуть', 'redo', id, 'success'], ['🗑 Забыть', 'drop', id, 'danger']),
+      };
+    case 'dropped':
+      return { text: ['🗑 DNA: PR по ' + (item.kind === 'enforce' ? 'ограничению ' : 'исправлению ') + id + ' закрыт без слияния — снимаю с учёта.',
+        clipped(event.summary, 300)].filter(Boolean).join('\n') };
+    case 'review':
+      return item.status === 'pending' ? {
+        text: ['🗓 DNA: ' + what + id + ' неделю ждёт и ещё не действует.', problem, clipped(item.lastNote, 300),
+          'Подождать ещё неделю или отменить?'].filter(Boolean).join('\n'),
+        presentation: buttons(['⏳ Ждать', 'keep', id, 'primary'], ['🗑 Отменить', 'undo', id, 'danger']),
+      } : {
+        text: ['🗓 DNA: неделя, как работает ' + what.toLowerCase() + id + '.', problem,
+          'Оставить насовсем или откатить?'].filter(Boolean).join('\n'),
+        presentation: buttons(['✅ Оставить', 'keep', id, 'success'], ['↩️ Откатить', 'undo', id, 'danger']),
+      };
+    case 'cleanup':
+      return { text: '🧹 DNA: недельная уборка — удалено ' + event.count +
+        ' (старые копии, черновики запусков, отменённые исправления), освобождено ' + megabytes(event.bytes ?? 0) + ' МБ.' };
+    default:
+      return { text: '' };
+  }
+}
+
+/** Reply to Keep / Undo / Redo / Forget on a registry entry. */
+function renderRegistryResult({ op, id, result }) {
+  const ref = safeId(id);
+  if (!result.ok) {
+    if (result.reason === 'action-busy') return '⏳ DNA: сейчас идёт другое изменение — нажмите позже.';
+    if (result.item === null || result.item === undefined) return 'ℹ️ DNA: запись ' + ref + ' не найдена.';
+    if ((op === 'undo' || op === 'redo') && result.reason !== 'not-waiting') {
+      return '⚠️ DNA: ' + (op === 'undo' ? 'откат ' : 'повтор ') + ref + ' не выполнен — ' + reasonText(result.reason) +
+        '. Ничего не менял.';
+    }
+    return 'ℹ️ DNA: запись ' + ref + ' уже не ждёт решения.';
+  }
+  if (op === 'keep') return result.item?.status === 'active' ? '✅ Оставлено насовсем. Ежедневная проверка продолжится.'
+    : '⏳ Жду ещё неделю.';
+  if (op === 'drop') return '🗑 Снято с учёта. Ничего не менял.';
+  if (op === 'undo') {
+    return (result.done ? '↩️ DNA: ' + ref + ' откачено.' : '⚠️ DNA: откат ' + ref + ' не завершён.') +
+      (result.summary ? '\n' + clipped(result.summary, 400) : '');
+  }
+  const head = !result.done ? '⚠️ DNA: повтор ' + ref + ' не выполнен.'
+    : result.fixedLive ? '✅ DNA: ' + ref + ' снова действует.' : '⏳ DNA: ' + ref + ' подготовлено, но ещё не действует.';
+  return [head, clipped(result.summary, 400), result.pr ? '🔗 PR открыт, ждёт ревью: ' + result.pr : '']
+    .filter(Boolean).join('\n');
+}
+
+module.exports = { renderNotice, renderPlanNotice, renderActionNotice, renderMaintenanceNotice, renderRegistryResult,
+  CALLBACK };

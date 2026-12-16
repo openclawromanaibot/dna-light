@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { createOpenClawAdapter } = require('../src/openclaw-adapter.js');
@@ -15,10 +16,26 @@ export default {
     }
 
     const opencode = api.pluginConfig?.opencode ?? {};
-    const adapter = createOpenClawAdapter({ api, agentId, opencode });
+    const pluginDir = fileURLToPath(new URL('..', import.meta.url));
+    const adapter = createOpenClawAdapter({ api, agentId, opencode, pluginDir });
     api.on('message_received', adapter.onMessageReceived);
     api.on('agent_end', adapter.onAgentEnd);
     api.on('before_dispatch', adapter.onBeforeDispatch);
     api.registerInteractiveHandler({ channel: 'telegram', namespace: 'dnalight', handler: adapter.onButton });
+
+    // Daily live check of applied remedies and weekly cleanup, on the host-owned scheduler.
+    if (api.registrationMode !== undefined && api.registrationMode !== 'full') return;
+    if (typeof api.registerService !== 'function') return;
+    api.registerService({
+      id: 'dna-light-maintenance',
+      apiVersion: 2,
+      start({ scheduler }) {
+        if (!scheduler) {
+          api.logger?.warn?.('dna-light maintenance disabled: host scheduler unavailable');
+          return;
+        }
+        scheduler.schedule({ id: 'tick', delayMs: 5 * 60_000, everyMs: 60 * 60_000, run: () => adapter.maintenanceTick() });
+      },
+    });
   },
 };

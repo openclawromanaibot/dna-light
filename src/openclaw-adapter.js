@@ -4,7 +4,9 @@ const { isIncidentMessage } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
-const { renderNotice, renderPlanNotice, renderActionNotice } = require('./notice');
+const { renderNotice, renderPlanNotice, renderActionNotice, renderMaintenanceNotice, renderRegistryResult } =
+  require('./notice');
+const { createMaintenance } = require('./maintenance');
 const { runOpenCode } = require('./opencode');
 const { buildInvestigationTask, parseVerdict, investigatorConfig } = require('./investigator');
 const { createActions } = require('./actions');
@@ -83,11 +85,11 @@ const ownerAllowed = (api, source) => {
 function createOpenClawAdapter({
   api, agentId, analyze = runIncident, now = Date.now,
   bridge = createDnaLifecycleBridge({ api, agentId }),
-  opencode = {}, runAgent = runOpenCode, facts = collectFacts, homeDir = os.homedir(),
-  actions = createActions({
-    agentId, now, homeDir, opencode, runOpenCode: runAgent,
-    storeDir: () => { const root = bridge.workspaceRoot?.(); return root ? path.join(root, 'state', 'dna-light') : null; },
-  }),
+  opencode = {}, runAgent = runOpenCode, facts = collectFacts, homeDir = os.homedir(), pluginDir, probe,
+  storeDir = () => { const root = bridge.workspaceRoot?.(); return root ? path.join(root, 'state', 'dna-light') : null; },
+  actions = createActions({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir }),
+  maintenance = createMaintenance({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, actions, pluginDir,
+    probe }),
 }) {
   const pending = new Map();
   const background = new Set();
@@ -284,15 +286,45 @@ function createOpenClawAdapter({
   const ownerSender = (channelId, senderId) => typeof channelId === 'string' && typeof senderId === 'string' &&
     ownerAllowed(api, { channelId, senderId });
 
-  /** Approve / Reject buttons under a remedy plan (Telegram interactive handler). */
+  /** Keep / Undo / Redo / Forget under a daily-check notice. */
+  const onRegistryButton = async (ctx, op, id) => {
+    const item = maintenance.get(id);
+    const allowed = { keep: ['active', 'pending'], undo: ['active', 'pending', 'lost'], redo: ['lost'],
+      drop: ['lost', 'pending'] }[op];
+    await Promise.resolve(ctx.respond?.clearButtons?.()).catch(() => {});
+    if (!item || !allowed.includes(item.status)) {
+      await ctx.respond?.reply?.({ text: renderRegistryResult({ op, id, result: { ok: false, item, reason: 'not-waiting' } }) });
+      return { handled: true };
+    }
+    api.logger?.info?.('dna-light registry decision: ' + JSON.stringify({ id, op }));
+    if (op === 'keep' || op === 'drop') {
+      const result = op === 'keep' ? maintenance.keep(id) : maintenance.forget(id);
+      await ctx.respond?.reply?.({ text: renderRegistryResult({ op, id, result }) });
+      return { handled: true };
+    }
+    await ctx.respond?.reply?.({ text: op === 'undo' ? '↩️ Откатываю, отчёт пришлю сюда.' : '🔁 Возвращаю, отчёт пришлю сюда.' });
+    const generation = await captureGeneration(planSession(item));
+    inBackground((op === 'undo' ? maintenance.undo(id) : maintenance.redo(id)).then(async result => {
+      api.logger?.info?.('dna-light registry run: ' + JSON.stringify({ id, op, ok: result.ok, done: result.done ?? null,
+        status: result.item?.status ?? null, reason: result.reason ?? null }));
+      await postNotice(generation, renderRegistryResult({ op, id, result }), { type: 'registry-result', id, op },
+        'dna-light:' + op + ':' + id + ':' + now());
+    }).catch(() => api.logger?.warn?.('dna-light registry run failed safely')));
+    return { handled: true };
+  };
+
+  /** Buttons under DNA notices (Telegram interactive handler). */
   const onButton = async ctx => {
-    const match = /^(?:dnalight:)?(ok|no):([a-f0-9]{8})$/.exec(String(ctx?.callback?.payload ?? '')) ??
-      /^dnalight:(ok|no):([a-f0-9]{8})$/.exec(String(ctx?.callback?.data ?? ''));
+    const pattern = /^(?:dnalight:)?(ok|no|keep|undo|redo|drop):([a-f0-9]{8})$/;
+    const data = String(ctx?.callback?.data ?? '');
+    const match = pattern.exec(String(ctx?.callback?.payload ?? '')) ??
+      (data.startsWith('dnalight:') ? pattern.exec(data) : null);
     if (!match) return { handled: false };
     if (ctx.isGroup || ctx.auth?.isAuthorizedSender !== true || !ownerSender('telegram', ctx.senderId)) {
       return { handled: true };
     }
     const [, decision, id] = match;
+    if (!['ok', 'no'].includes(decision)) return onRegistryButton(ctx, decision, id);
     const plan = actions.get(id);
     if (!plan || plan.status !== 'awaiting-owner') {
       await Promise.resolve(ctx.respond?.clearButtons?.()).catch(() => {});
@@ -348,7 +380,27 @@ function createOpenClawAdapter({
     return { handled: true, text: '📝 Принял. Готовлю новый план, пришлю на одобрение.' };
   };
 
+  /** Hourly from the host scheduler: daily live check and weekly cleanup; the owner hears what changed. */
+  let ticking = null;
+  const maintenanceTick = () => {
+    ticking ??= (async () => {
+      const events = await maintenance.tick();
+      api.logger?.info?.('dna-light maintenance: ' + JSON.stringify(events.map(event =>
+        ({ type: event.type, id: event.item?.id ?? null, count: event.count ?? null }))));
+      for (const event of events) {
+        const { text, presentation } = renderMaintenanceNotice(event);
+        if (!text) continue;
+        const generation = await captureGeneration(planSession(event.item));
+        await postNotice(generation, text, { type: 'maintenance-' + event.type, id: event.item?.id ?? null },
+          'dna-light:maintenance:' + event.type + ':' + (event.item?.id ?? '') + ':' +
+            new Date(now()).toISOString().slice(0, 10), presentation);
+      }
+    })().catch(() => api.logger?.warn?.('dna-light maintenance failed safely')).finally(() => { ticking = null; });
+    return ticking;
+  };
+
   return {
+    maintenanceTick,
     onMessageReceived,
     onAgentEnd,
     onButton,
