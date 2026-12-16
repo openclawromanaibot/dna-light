@@ -5,22 +5,26 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { extractJson } = require('./opencode');
+const { investigatorConfig } = require('./investigator');
 
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 const MAX_PLANS = 50;
 const PLAN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const FEEDBACK_TTL_MS = 30 * 60 * 1000;
+const MAX_REVISIONS = 3;
 const ID = /^[a-f0-9]{8}$/;
+const SKILL = 'dna-remediation';
 
 const clip = (value, limit) => (typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim().slice(0, limit);
 
 /**
- * OpenCode policy for the enforcer: everything allowed (it runs with --auto)
- * except editing the DNA plugins themselves and the agent's own instructions:
- * enforcement must not depend on the agent reading or obeying text.
+ * OpenCode policy for the apply phase: everything allowed (it runs with --auto)
+ * except editing the DNA plugins themselves and the agent's own instructions.
  */
-const enforcerConfig = workspace => ({
+const applyConfig = workspace => ({
   permission: {
     external_directory: 'allow',
+    skill: 'allow',
     edit: {
       '*': 'allow',
       '*dna-light*': 'deny',
@@ -32,98 +36,81 @@ const enforcerConfig = workspace => ({
   },
 });
 
-const investigation = plan => [
-  '## Investigation',
+/** The plan phase only reads: the investigator's policy plus the skill tool. */
+const planConfig = () => {
+  const config = investigatorConfig();
+  return { permission: { ...config.permission, skill: 'allow' } };
+};
+
+const incidentBlock = (plan, workspace, agentId) => [
+  '## Incident',
+  'Agent: `' + agentId + '` ("Claw"), workspace `' + workspace + '`.',
+  'Remedy kind from the investigation: **' + plan.kind + '**' +
+    (plan.kind === 'enforce' ? ' (an existing instruction was not followed).' : ' (a defect).'),
+  plan.file ? 'Instruction not followed, in `' + path.join(workspace, plan.file) + '`:\n> ' + plan.quote : '',
   'What happened: ' + plan.summary,
   'Cause (the investigator could only read files; verify it): ' + plan.cause,
   ...plan.facts.map(fact => '- ' + fact),
-  plan.action ? 'Suggested action: ' + plan.action : '',
-];
+  plan.action ? 'Investigator\'s suggestion: ' + plan.action : '',
+].filter(Boolean);
 
-const outputSpec = [
-  '## Output',
-  'Finish with one JSON object and nothing after it:',
-  '{"done": true|false, "summary": "in Russian, for the owner: what you found and did, 1-3 plain sentences, max 400 chars",',
-  ' "changes": [{"path": "...", "what": "..."}], "pr": "pull request URL or \"\"", "backups": ["..."],',
-  ' "rollback": "exact steps to undo, max 600 chars", "verification": "what you checked and the result, max 600 chars"}',
-];
-
-/** Task for a defect: verify the real cause on the live host, then fix it so it does not recur. */
-function buildFixTask({ plan, workspace, agentId, backupDir, docsDir }) {
+function buildPlanTask({ plan, workspace, agentId, docsDir }) {
+  const feedback = plan.revisions.filter(item => item.feedback);
   return [
-    '# Fix a defect',
+    '# DNA remediation - phase: plan',
     '',
-    'You are the engineer on duty on this Windows host. The owner approved this task.',
-    'The owner reported an incident about the OpenClaw agent `' + agentId + '` ("Claw", workspace `' + workspace + '`).',
-    'An investigation classified it as a defect in code, configuration or infrastructure. Fix it so it does not recur.',
+    'Load the skill `' + SKILL + '` and follow its plan phase. You can only read files.',
+    'OpenClaw docs: `' + docsDir + '`.',
     '',
-    ...investigation(plan),
-    '',
-    '## How',
-    '1. Verify the cause on the live host first: you can run commands (for example `openclaw hooks list`,',
-    '   `openclaw plugins list`, `openclaw logs`), read code and config. If the real cause differs, fix the real cause.',
-    '2. Choose the smallest fix that removes the cause. Use only documented OpenClaw features; the docs are in `' + docsDir + '`.',
-    '3. Host files and configuration (outside git working trees): copy every file you change into `' + backupDir + '`',
-    '   first (keep the relative layout), then change it. Prefer config hot reload over restarting the gateway.',
-    '4. Code that lives in a git repository: never edit deployed or release copies. Make the change in a clone of the',
-    '   repository on a new branch, run its tests, push the branch and open a pull request with `gh pr create`',
-    '   following the repository\'s CONVENTION.md if it has one. Never merge it.',
-    '5. Verify: show that the failure no longer happens (or, for a pull request, that its tests pass).',
-    '',
-    '## Limits',
-    '- Do not edit the agent\'s instructions (AGENTS.md, skills, instructions): rules change only through DNA.',
-    '- Do not modify the DNA plugins (`dna-light`, `dna-evolution-review`) or weaken any security control.',
-    '- Do not read or print credentials.',
-    '- If no safe fix is possible, change nothing and explain why.',
-    '',
-    ...outputSpec,
-  ].filter(line => line !== null).join('\n');
-}
-
-function buildEnforcementTask({ plan, workspace, agentId, backupDir, docsDir }) {
-  return [
-    '# Infrastructure enforcement',
-    '',
-    'You are the infrastructure enforcement engineer on this Windows host. The owner approved this task.',
-    'The OpenClaw agent `' + agentId + '` ("Claw", workspace `' + workspace + '`) violated an existing instruction.',
-    'An investigation established it. Implement a host-level guardrail so that this violation is blocked or',
-    'automatically caught in the future WITHOUT relying on the agent reading or obeying instructions.',
-    '',
-    '## The violated instruction',
-    'File: `' + path.join(workspace, plan.file) + '`',
-    '> ' + plan.quote,
-    '',
-    ...investigation(plan),
-    '',
-    '## How',
-    '1. Read the instruction in context and work out which concrete agent action or message the guardrail must stop or check.',
-    '2. Choose the smallest effective mechanism the host already supports, for example: OpenClaw configuration',
-    '   (tool policy, exec approvals), an OpenClaw plugin hook such as `before_tool_call` or `message_sending`,',
-    '   Windows file or folder permissions, a git hook. Use only documented OpenClaw features; the docs are in `' + docsDir + '`.',
-    '   A guardrail that only adds more instructions or memory text is not acceptable.',
-    '3. Before changing any existing file, copy it into `' + backupDir + '` (keep the relative layout).',
-    '4. Apply the change. Prefer config hot reload or `openclaw plugins reload` over restarting the gateway.',
-    '5. Verify it: show that the violating action is now blocked or caught and that normal work still passes.',
-    '',
-    '## Limits',
-    '- Do not edit the agent\'s instructions (AGENTS.md, skills, instructions): enforcement lives outside them.',
-    '- Do not modify the DNA plugins (`dna-light`, `dna-evolution-review`) or weaken any existing security control.',
-    '- Do not commit or push to any git repository; do not read or print credentials.',
-    '- If no safe guardrail is possible, change nothing and explain why.',
-    '',
-    ...outputSpec,
+    ...incidentBlock(plan, workspace, agentId),
+    ...(feedback.length ? ['', '## Earlier plans the owner rejected, with the owner\'s feedback',
+      ...feedback.flatMap((item, index) => ['### Plan ' + (index + 1),
+        JSON.stringify({ plan: item.plan.plan, check: item.plan.check }), 'Owner feedback: ' + item.feedback])] : []),
   ].join('\n');
 }
 
+function buildApplyTask({ plan, workspace, agentId, backupDir, docsDir }) {
+  const approved = plan.current;
+  return [
+    '# DNA remediation - phase: apply',
+    '',
+    'Load the skill `' + SKILL + '` and follow its apply phase. The owner approved the plan below.',
+    'Backup folder: `' + backupDir + '`. OpenClaw docs: `' + docsDir + '`.',
+    '',
+    ...incidentBlock(plan, workspace, agentId),
+    '',
+    '## Approved plan',
+    JSON.stringify({ kind: approved.kind, plan: approved.plan, check: approved.check, rollback: approved.rollback }),
+    'Details: ' + approved.details,
+  ].join('\n');
+}
+
+const parsePlan = text => {
+  const value = extractJson(text);
+  if (!value || !['enforce', 'fix', 'none'].includes(value.kind)) return { ok: false, reason: 'invalid-plan' };
+  const plan = {
+    kind: value.kind,
+    problem: clip(value.problem, 300),
+    cause: clip(value.cause, 300),
+    plan: (Array.isArray(value.plan) ? value.plan : []).map(step => clip(step, 200)).filter(Boolean).slice(0, 5),
+    check: clip(value.check, 300),
+    rollback: clip(value.rollback, 300),
+    details: clip(value.details, 1500),
+  };
+  if (!plan.problem || (plan.kind !== 'none' && !plan.plan.length)) return { ok: false, reason: 'invalid-plan' };
+  return { ok: true, value: plan };
+};
+
 const parseReport = text => {
   const value = extractJson(text);
-  if (!value || typeof value.done !== 'boolean') return { ok: false, reason: 'invalid-enforcement-report' };
+  if (!value || typeof value.done !== 'boolean') return { ok: false, reason: 'invalid-apply-report' };
+  const pr = clip(value.pr, 200);
   return {
     ok: true,
     value: {
       done: value.done,
       summary: clip(value.summary, 400),
-      pr: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(clip(value.pr, 200)) ? clip(value.pr, 200) : '',
+      pr: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(pr) ? pr : '',
       changes: (Array.isArray(value.changes) ? value.changes : []).slice(0, 12)
         .map(change => ({ path: clip(change?.path, 260), what: clip(change?.what, 200) })),
       backups: (Array.isArray(value.backups) ? value.backups : []).slice(0, 12).map(item => clip(item, 260)),
@@ -134,21 +121,21 @@ const parseReport = text => {
 };
 
 /**
- * Action plans, executed by OpenCode only after the owner confirms with `/dnafix <id>`:
- *   enforce: a host guardrail after a verified violation of an existing instruction;
- *   fix:     a fix of a defect in code, configuration or infrastructure.
+ * Remedies for violated instructions (enforce) and defects (fix).
+ * propose -> plan (OpenCode, read-only, skill dna-remediation) -> owner taps
+ *   approve -> apply (OpenCode --auto) -> report, recorded in guardrails.json
+ *   reject  -> owner feedback -> plan again (at most 3 plans), or closed
  * @param {{storeDir:()=>string|null, runOpenCode:Function, agentId:string, now?:()=>number,
- *   homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number}}} options
+ *   homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number,planTimeoutMs?:number}}} options
  */
 function createActions(options) {
   const now = options.now ?? Date.now;
   const homeDir = options.homeDir ?? os.homedir();
+  const docsDir = options.docsDir ?? path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs');
   let running = null;
 
-  const storeFile = () => {
-    const dir = options.storeDir();
-    return dir ? path.join(dir, 'actions.json') : null;
-  };
+  const dir = () => options.storeDir();
+  const storeFile = () => { const base = dir(); return base ? path.join(base, 'actions.json') : null; };
   const read = file => {
     try {
       const value = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -156,25 +143,37 @@ function createActions(options) {
     } catch { /* missing or corrupt: start empty */ }
     return { version: STORE_VERSION, plans: [] };
   };
-  const write = (file, store) => {
-    const cutoff = now() - PLAN_TTL_MS;
-    store.plans = store.plans.filter(plan => Date.parse(plan.at) >= cutoff || plan.status === 'running')
-      .slice(-MAX_PLANS);
+  const writeJson = (file, value) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temp = file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify(store, null, 2) + '\n', { mode: 0o600 });
+    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(temp, file);
+  };
+  const write = (file, store) => {
+    const cutoff = now() - PLAN_TTL_MS;
+    store.plans = store.plans.filter(plan => Date.parse(plan.at) >= cutoff || ['planning', 'running'].includes(plan.status))
+      .slice(-MAX_PLANS);
+    writeJson(file, store);
   };
   const update = (file, id, patch) => {
     const store = read(file);
     const plan = store.plans.find(item => item.id === id);
-    if (plan) Object.assign(plan, patch);
+    if (plan) Object.assign(plan, typeof patch === 'function' ? patch(plan) : patch);
     write(file, store);
-    return plan;
+    return plan ?? null;
   };
+  const workspaceOf = file => path.resolve(path.dirname(file), '..', '..');
+  const run = (file, plan, phase, input) => options.runOpenCode({
+    ...input,
+    cwd: phase === 'plan' ? workspaceOf(file) : homeDir,
+    workDir: path.join(path.dirname(file), 'opencode', phase + '-' + plan.id + '-' + plan.revisions.length),
+    title: 'dna-' + phase + '-' + plan.id,
+    model: options.opencode?.model,
+    command: options.opencode?.command,
+  });
 
-  /** Record a plan for a verified violation or a defect; returns its id (stable per incident). */
-  const propose = ({ verdict, ref }) => {
+  /** Record a remedy for a verified violation or a defect; returns its id (stable per incident). */
+  const propose = ({ verdict, ref, sessionKey }) => {
     const file = storeFile();
     if (!file) return { ok: false, reason: 'action-store-unavailable' };
     const kind = verdict.verdict === 'rule-violated' ? 'enforce' : 'fix';
@@ -184,44 +183,53 @@ function createActions(options) {
     const store = read(file);
     if (!store.plans.some(plan => plan.id === id)) {
       store.plans.push({
-        id, kind, at: new Date(now()).toISOString(), status: 'awaiting-owner',
+        id, kind, at: new Date(now()).toISOString(), status: 'planning', sessionKey: sessionKey ?? null,
         file: violated.file, quote: violated.quote, action: verdict.action ?? '',
-        summary: verdict.summary, cause: verdict.cause, facts: verdict.facts, report: null,
+        summary: verdict.summary, cause: verdict.cause, facts: verdict.facts,
+        current: null, revisions: [], feedbackUntil: null, report: null, reason: null,
       });
       write(file, store);
     }
     return { ok: true, id, kind };
   };
 
-  /** Run an approved plan. Resolves with the final plan state. */
-  const execute = async id => {
+  /** Plan phase: research and an owner-facing plan. Resolves with the plan record. */
+  const plan = async id => {
     const file = storeFile();
-    if (!file) return { ok: false, reason: 'action-store-unavailable' };
-    if (!ID.test(id)) return { ok: false, reason: 'unknown-plan' };
-    const plan = read(file).plans.find(item => item.id === id);
-    if (!plan) return { ok: false, reason: 'unknown-plan' };
-    if (plan.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + plan.status };
+    if (!file || !ID.test(id)) return { ok: false, reason: 'unknown-plan' };
+    const record = read(file).plans.find(item => item.id === id);
+    if (!record) return { ok: false, reason: 'unknown-plan' };
+    if (record.status !== 'planning') return { ok: false, reason: 'plan-' + record.status };
+    const result = await run(file, record, 'plan', {
+      task: buildPlanTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, docsDir }),
+      config: planConfig(),
+      timeoutMs: options.opencode?.planTimeoutMs ?? 15 * 60 * 1000,
+    });
+    const parsed = result.ok ? parsePlan(result.text) : result;
+    const final = update(file, id, parsed.ok
+      ? { status: parsed.value.kind === 'none' ? 'closed' : 'awaiting-owner', current: parsed.value, reason: null }
+      : { status: 'failed', reason: parsed.reason });
+    return { ok: parsed.ok, reason: parsed.ok ? null : parsed.reason, plan: final };
+  };
+
+  /** Owner tapped Approve: apply the current plan. */
+  const approve = async id => {
+    const file = storeFile();
+    if (!file || !ID.test(id)) return { ok: false, reason: 'unknown-plan' };
+    const record = read(file).plans.find(item => item.id === id);
+    if (!record) return { ok: false, reason: 'unknown-plan' };
+    if (record.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + record.status };
     if (running) return { ok: false, reason: 'action-busy' };
 
     running = id;
     try {
       update(file, id, { status: 'running', startedAt: new Date(now()).toISOString() });
-      const workspace = path.resolve(path.dirname(file), '..', '..');
       const backupDir = path.join(homeDir, '.openclaw', 'backups', 'dna-actions', id);
-      const build = plan.kind === 'fix' ? buildFixTask : buildEnforcementTask;
-      const result = await options.runOpenCode({
-        task: build({
-          plan, workspace, agentId: options.agentId, backupDir,
-          docsDir: options.docsDir ?? path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs'),
-        }),
-        config: enforcerConfig(workspace),
-        cwd: homeDir,
-        workDir: path.join(path.dirname(file), 'opencode', (plan.kind ?? 'enforce') + '-' + id),
-        title: 'dna-' + (plan.kind ?? 'enforce') + '-' + id,
+      const result = await run(file, record, 'apply', {
+        task: buildApplyTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, backupDir, docsDir }),
+        config: applyConfig(workspaceOf(file)),
         timeoutMs: options.opencode?.timeoutMs ?? 30 * 60 * 1000,
         auto: true,
-        model: options.opencode?.model,
-        command: options.opencode?.command,
       });
       const report = result.ok ? parseReport(result.text) : result;
       const status = report.ok ? (report.value.done ? 'done' : 'not-done') : 'failed';
@@ -229,10 +237,59 @@ function createActions(options) {
         status, endedAt: new Date(now()).toISOString(),
         report: report.ok ? report.value : null, reason: report.ok ? null : report.reason,
       });
+      if (status === 'done') recordGuardrail(file, final, backupDir);
       return { ok: true, plan: final, backupDir };
     } finally {
       running = null;
     }
+  };
+
+  // Every applied remedy is listed with what it protects, where it lives and how to undo it.
+  const recordGuardrail = (file, plan, backupDir) => {
+    const registry = path.join(path.dirname(file), 'guardrails.json');
+    let value;
+    try { value = JSON.parse(fs.readFileSync(registry, 'utf8')); } catch { value = null; }
+    if (!value || !Array.isArray(value.items)) value = { version: 1, items: [] };
+    value.items.push({
+      id: plan.id, kind: plan.kind, at: plan.endedAt, problem: plan.current.problem,
+      instruction: plan.file ? { file: plan.file, quote: plan.quote } : null,
+      changes: plan.report.changes, pr: plan.report.pr, rollback: plan.report.rollback, backupDir,
+      reviewBy: new Date(now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    });
+    try { writeJson(registry, value); } catch { /* the plan record still holds the report */ }
+  };
+
+  /** Owner tapped Reject: wait for feedback. */
+  const reject = id => {
+    const file = storeFile();
+    if (!file || !ID.test(id)) return { ok: false, reason: 'unknown-plan' };
+    const record = read(file).plans.find(item => item.id === id);
+    if (!record) return { ok: false, reason: 'unknown-plan' };
+    if (record.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + record.status };
+    update(file, id, { status: 'awaiting-feedback', feedbackUntil: new Date(now() + FEEDBACK_TTL_MS).toISOString() });
+    return { ok: true };
+  };
+
+  /** The plan waiting for the owner's feedback right now, if any. */
+  const awaitingFeedback = () => {
+    const file = storeFile();
+    if (!file) return null;
+    return read(file).plans.find(item => item.status === 'awaiting-feedback' &&
+      Date.parse(item.feedbackUntil) >= now()) ?? null;
+  };
+
+  /** Owner feedback after a rejection: plan again, or close. */
+  const feedback = (id, text) => {
+    const file = storeFile();
+    if (!file) return { ok: false, reason: 'unknown-plan' };
+    const cancel = /^\s*(отмена|отменить|ничего|не надо|стоп|cancel|stop)(?=$|[\s.,!])/iu.test(text);
+    const final = update(file, id, plan => {
+      const revisions = [...plan.revisions, { plan: plan.current, feedback: clip(text, 1000) }];
+      const exhausted = revisions.length >= MAX_REVISIONS;
+      return { revisions, feedbackUntil: null, current: null,
+        status: cancel || exhausted ? 'closed' : 'planning', reason: exhausted && !cancel ? 'revisions-exhausted' : null };
+    });
+    return { ok: Boolean(final), plan: final, replan: final?.status === 'planning' };
   };
 
   const get = id => {
@@ -240,7 +297,7 @@ function createActions(options) {
     return file && ID.test(id) ? read(file).plans.find(item => item.id === id) ?? null : null;
   };
 
-  return { propose, execute, get };
+  return { propose, plan, approve, reject, awaitingFeedback, feedback, get };
 }
 
-module.exports = { createActions, buildEnforcementTask, buildFixTask, parseReport, enforcerConfig };
+module.exports = { createActions, buildPlanTask, buildApplyTask, parsePlan, parseReport, applyConfig, planConfig, SKILL };

@@ -14,7 +14,7 @@ const REASON_TEXT = Object.freeze({
   'no-granted-l2-skill': 'в гранте нет доступного навыка',
   'standing-policy-not-enabled': 'постоянная политика DNA (общий лимит вызовов) выключена',
   'investigation-failed': 'расследование не удалось',
-  'opencode-timeout': 'следователь не уложился во время',
+  'opencode-timeout': 'OpenCode не уложился во время',
   'opencode-start-failed': 'не удалось запустить OpenCode',
   'opencode-failed': 'OpenCode завершился с ошибкой',
   'opencode-no-answer': 'OpenCode не дал ответа',
@@ -22,6 +22,9 @@ const REASON_TEXT = Object.freeze({
   'action-store-unavailable': 'хранилище планов действий недоступно',
   'action-busy': 'уже выполняется другое действие',
   'unknown-plan': 'план не найден',
+  'invalid-plan': 'OpenCode вернул план не по формату',
+  'invalid-apply-report': 'OpenCode вернул отчёт не по формату',
+  'revisions-exhausted': 'три плана отклонены',
   'invalid-enforcement-report': 'OpenCode вернул отчёт не по формату',
 });
 
@@ -74,12 +77,9 @@ function renderNotice(result) {
   const out = lines => ['🧬 DNA: инцидент разобран', ...head, '', ...lines].join('\n');
 
   if (result.stage === 'action-proposed') {
-    const id = safeId(result.action?.id);
-    const lines = result.action?.kind === 'enforce'
-      ? ['Правило: «' + clipped(verdict.violated?.quote, 160) + '»',
-        '👉 Предлагаю закрепить его ограничением на хосте' + (action ? ': ' + action : '.')]
-      : ['👉 Предлагаю исправить' + (action ? ': ' + action : ' причину сбоя.')];
-    return out([...lines, '▶️ Запустить: /dnafix ' + id]);
+    // Reached only when planning failed; a ready plan is rendered by renderPlanNotice.
+    return out(['⚠️ Не удалось подготовить план исправления: ' + reasonText(result.planReason) + '.',
+      'Ничего не менял. Отметьте инцидент снова, чтобы повторить.']);
   }
   if (result.stage === 'reported') {
     return out(['👉 ' + (action || 'Если повторится, отметьте инцидент снова и опишите, что ожидали.'),
@@ -111,12 +111,43 @@ function renderNotice(result) {
   return '⚠️ DNA: инцидент не разобран — ' + why + '. Ничего не менял.';
 }
 
-/** Notice for a finished /dnafix run. */
+const CALLBACK = 'dnalight';
+
+/**
+ * A remedy plan for the owner, with Approve and Reject buttons.
+ * @param {{plan:any, verdict?:any}} input plan record (status awaiting-owner or closed)
+ * @returns {{text:string, presentation?:object}}
+ */
+function renderPlanNotice({ plan, verdict }) {
+  const current = plan.current ?? {};
+  const revision = plan.revisions.length;
+  const head = revision
+    ? ['🔁 DNA: новый план с учётом вашего ответа (' + (revision + 1) + ' из 3)']
+    : ['🧬 DNA: инцидент разобран', HEAD[verdict?.verdict] ?? (plan.kind === 'enforce' ? HEAD['rule-violated'] : HEAD.defect)];
+  const lines = [...head, clipped(current.problem, 300)];
+  if (current.cause) lines.push('Причина: ' + clipped(current.cause, 300));
+  if (current.kind === 'none') {
+    return { text: [...lines, '', 'ℹ️ Делать ничего не нужно. Инцидент закрыт.'].join('\n') };
+  }
+  lines.push('', '🛠 План:', ...current.plan.map((step, index) => (index + 1) + '. ' + clipped(step, 200)));
+  if (current.check) lines.push('✔️ Проверка: ' + clipped(current.check, 300));
+  if (current.rollback) lines.push('↩️ Откат: ' + clipped(current.rollback, 300));
+  const id = safeId(plan.id);
+  return {
+    text: lines.join('\n'),
+    presentation: { blocks: [{ type: 'buttons', buttons: [
+      { label: '✅ Одобрить', action: { type: 'callback', value: CALLBACK + ':ok:' + id }, style: 'success' },
+      { label: '❌ Отклонить', action: { type: 'callback', value: CALLBACK + ':no:' + id }, style: 'danger' },
+    ] }] },
+  };
+}
+
+/** Notice for a finished apply run. */
 function renderActionNotice({ id, plan, reason, backupDir }) {
-  if (!plan) return '⚠️ DNA: действие ' + id + ' не запущено — ' + reasonText(reason) + '.';
+  if (!plan) return '⚠️ DNA: исправление ' + id + ' не запущено — ' + reasonText(reason) + '.';
   const report = plan.report;
   if (plan.status === 'failed' || !report) {
-    return '⚠️ DNA: действие ' + id + ' не выполнено — ' + reasonText(plan.reason) + '.\nРезервные копии: ' + backupDir;
+    return '⚠️ DNA: исправление ' + id + ' не выполнено — ' + reasonText(plan.reason) + '.\nРезервные копии: ' + backupDir;
   }
   return [
     (report.done ? '✅ DNA: ' : '⚠️ DNA: ') + (plan.kind === 'fix' ? 'исправление ' : 'ограничение ') + id +
@@ -128,4 +159,4 @@ function renderActionNotice({ id, plan, reason, backupDir }) {
   ].filter(Boolean).join('\n');
 }
 
-module.exports = { renderNotice, renderActionNotice };
+module.exports = { renderNotice, renderPlanNotice, renderActionNotice, CALLBACK };
