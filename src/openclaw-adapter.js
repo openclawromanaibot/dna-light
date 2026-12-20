@@ -10,6 +10,7 @@ const { createMaintenance } = require('./maintenance');
 const { runOpenCode } = require('./opencode');
 const { buildInvestigationTask, parseVerdict, investigatorConfig } = require('./investigator');
 const { createActions } = require('./actions');
+const { createReviewer } = require('./reviewer');
 const { collectFacts, gatewayLogPath } = require('./facts');
 const path = require('node:path');
 const os = require('node:os');
@@ -87,7 +88,10 @@ function createOpenClawAdapter({
   bridge = createDnaLifecycleBridge({ api, agentId }),
   opencode = {}, runAgent = runOpenCode, facts = collectFacts, homeDir = os.homedir(), pluginDir, probe,
   storeDir = () => { const root = bridge.workspaceRoot?.(); return root ? path.join(root, 'state', 'dna-light') : null; },
-  actions = createActions({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir }),
+  // Opt-in: plans get Claude's advice only when the plugin config has a `reviewer` section.
+  review = isRecord(api.pluginConfig?.reviewer) && api.pluginConfig.reviewer.enabled !== false
+    ? createReviewer({ ...api.pluginConfig.reviewer, homeDir }) : null,
+  actions = createActions({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, review }),
   maintenance = createMaintenance({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, actions, pluginDir,
     probe }),
 }) {
@@ -238,7 +242,8 @@ function createOpenClawAdapter({
       // Violations and defects go straight to a remedy plan for the owner's decision.
       const planned = await actions.plan(result.action.id).catch(() => ({ ok: false, reason: 'plan-failed' }));
       api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: result.action.id, ok: planned.ok,
-        status: planned.plan?.status ?? null, reason: planned.reason ?? null }));
+        status: planned.plan?.status ?? null, reason: planned.reason ?? null,
+        review: planned.plan?.review?.failure ?? planned.plan?.review?.advice ?? null }));
       if (planned.ok && planned.plan?.current) {
         await postPlan(generation, planned.plan, result.verdict);
         return result;
@@ -337,7 +342,8 @@ function createOpenClawAdapter({
       actions.reject(id);
       api.logger?.info?.('dna-light plan rejected: ' + JSON.stringify({ id }));
       await ctx.respond?.reply?.({ text: '❌ Отклонено. Что не так и что делать дальше? Напишите одним сообщением ' +
-        'в течение 30 минут. Чтобы просто закрыть инцидент, напишите «отмена».' });
+        'в течение 30 минут. ' + (plan.review?.objections ? 'Чтобы передать замечания Claude, напишите «согласен». ' : '') +
+        'Чтобы просто закрыть инцидент, напишите «отмена».' });
       return { handled: true };
     }
     await ctx.respond?.reply?.({ text: '🚀 Одобрено. Выполняю, отчёт пришлю сюда.' });
@@ -372,7 +378,8 @@ function createOpenClawAdapter({
       const generation = await captureGeneration(planSession(next.plan));
       const planned = await actions.plan(waiting.id);
       api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: waiting.id, ok: planned.ok,
-        status: planned.plan?.status ?? null, reason: planned.reason ?? null }));
+        status: planned.plan?.status ?? null, reason: planned.reason ?? null,
+        review: planned.plan?.review?.failure ?? planned.plan?.review?.advice ?? null }));
       if (planned.ok && planned.plan?.current) await postPlan(generation, planned.plan);
       else await postNotice(generation, '⚠️ DNA: новый план не получился — ' + (planned.reason ?? 'plan-failed') +
         '. Ничего не менял.', { type: 'remedy-plan-failed', id: waiting.id }, 'dna-light:plan-failed:' + waiting.id);

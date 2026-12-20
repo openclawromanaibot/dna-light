@@ -24,6 +24,10 @@ const REASON_TEXT = Object.freeze({
   'unknown-plan': 'план не найден',
   'invalid-plan': 'OpenCode вернул план не по формату',
   'invalid-apply-report': 'OpenCode вернул отчёт не по формату',
+  'claude-timeout': 'Claude не уложился во время',
+  'claude-start-failed': 'не удалось запустить Claude',
+  'claude-failed': 'Claude не ответил: проверьте вход и лимит подписки',
+  'invalid-review': 'Claude вернул ответ не по формату',
   'revisions-exhausted': 'три плана отклонены',
   'invalid-enforcement-report': 'OpenCode вернул отчёт не по формату',
 });
@@ -113,6 +117,20 @@ function renderNotice(result) {
 
 const CALLBACK = 'dnalight';
 
+const ADVICE_HEAD = Object.freeze({
+  approve: '🟢 Claude проверил: советую одобрить.',
+  reject: '🔴 Claude проверил: советую отклонить.',
+  unsure: '🟡 Claude не смог подтвердить причину, решайте сами.',
+});
+
+/** The reviewer's advice under a plan; nothing when no reviewer is configured. */
+const reviewLines = review => {
+  if (!review) return [];
+  if (!ADVICE_HEAD[review.advice]) return ['', '⚪ Claude план не проверил: ' + reasonText(review.failure) + '. Решайте сами.'];
+  return ['', ADVICE_HEAD[review.advice], clipped(review.reason, 400),
+    review.risk ? '⚠️ Необратимое или внешнее действие: ' + clipped(review.risk, 250) : ''].filter((line, i) => i === 0 || line);
+};
+
 /**
  * A remedy plan for the owner, with Approve and Reject buttons.
  * @param {{plan:any, verdict?:any}} input plan record (status awaiting-owner or closed)
@@ -132,6 +150,7 @@ function renderPlanNotice({ plan, verdict }) {
   lines.push('', '🛠 План:', ...current.plan.map((step, index) => (index + 1) + '. ' + clipped(step, 300)));
   if (current.check) lines.push('✔️ Проверка: ' + clipped(current.check, 300));
   if (current.rollback) lines.push('↩️ Откат: ' + clipped(current.rollback, 300));
+  lines.push(...reviewLines(plan.review));
   const id = safeId(plan.id);
   return {
     text: lines.join('\n'),

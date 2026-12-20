@@ -130,7 +130,7 @@ const parseReport = text => {
  *   approve -> apply (OpenCode --auto) -> report, recorded in guardrails.json
  *   reject  -> owner feedback -> plan again (at most 3 plans), or closed
  * @param {{storeDir:()=>string|null, runOpenCode:Function, agentId:string, now?:()=>number,
- *   homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number,planTimeoutMs?:number}}} options
+ *   review?:Function|null, homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number,planTimeoutMs?:number}}} options
  */
 function createActions(options) {
   const now = options.now ?? Date.now;
@@ -207,8 +207,15 @@ function createActions(options) {
       timeoutMs: options.opencode?.planTimeoutMs ?? 15 * 60 * 1000,
     });
     const parsed = result.ok ? parsePlan(result.text) : result;
+    // A second opinion before the owner sees the plan. It only advises: a failed review never blocks the plan.
+    let review = null;
+    if (parsed.ok && parsed.value.kind !== 'none' && options.review) {
+      const outcome = await Promise.resolve(options.review({ plan: record, current: parsed.value, workspace: workspaceOf(file),
+        workDir: workDirOf(file, record, 'review') })).catch(() => ({ ok: false, reason: 'claude-failed' }));
+      review = outcome.ok ? outcome.value : { advice: 'none', failure: outcome.reason };
+    }
     const final = update(file, id, parsed.ok
-      ? { status: parsed.value.kind === 'none' ? 'closed' : 'awaiting-owner', current: parsed.value, reason: null }
+      ? { status: parsed.value.kind === 'none' ? 'closed' : 'awaiting-owner', current: parsed.value, review, reason: null }
       : { status: 'failed', reason: parsed.reason });
     return { ok: parsed.ok, reason: parsed.ok ? null : parsed.reason, plan: final };
   };
@@ -309,10 +316,14 @@ function createActions(options) {
     const file = storeFile();
     if (!file) return { ok: false, reason: 'unknown-plan' };
     const cancel = /^\s*(отмена|отменить|ничего|не надо|стоп|cancel|stop)(?=$|[\s.,!])/iu.test(text);
+    const agree = /^\s*(соглас(ен|на)|agree)[\s.!]*$/iu.test(text);
     const final = update(file, id, plan => {
-      const revisions = [...plan.revisions, { plan: plan.current, feedback: clip(text, 1000) }];
+      // The owner can hand the reviewer's objections to the planner with one word.
+      const said = agree && plan.review?.objections
+        ? 'The owner agrees with the independent reviewer (Claude): ' + plan.review.objections : text;
+      const revisions = [...plan.revisions, { plan: plan.current, feedback: clip(said, 1000) }];
       const exhausted = revisions.length >= MAX_REVISIONS;
-      return { revisions, feedbackUntil: null, current: null,
+      return { revisions, feedbackUntil: null, current: null, review: null,
         status: cancel || exhausted ? 'closed' : 'planning', reason: exhausted && !cancel ? 'revisions-exhausted' : null };
     });
     return { ok: Boolean(final), plan: final, replan: final?.status === 'planning' };
