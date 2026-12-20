@@ -53,6 +53,39 @@
             "maximum": 7200000
           }
         }
+      },
+      "reviewer": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 3600000
+          },
+          "dirs": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
+          }
+        }
       }
     }
   }
