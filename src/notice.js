@@ -140,7 +140,8 @@ function renderPlanNotice({ plan, verdict }) {
   const current = plan.current ?? {};
   const revision = plan.revisions.length;
   const head = revision
-    ? ['🔁 DNA: новый план с учётом вашего ответа (' + (revision + 1) + ' из 3)']
+    ? [(plan.revisions[revision - 1].by === 'claude' ? '🔁 DNA: новый план с учётом замечаний Claude ('
+      : '🔁 DNA: новый план с учётом вашего ответа (') + (revision + 1) + ' из 3)']
     : ['🧬 DNA: инцидент разобран', HEAD[verdict?.verdict] ?? (plan.kind === 'enforce' ? HEAD['rule-violated'] : HEAD.defect)];
   const lines = [...head, clipped(current.problem, 300)];
   if (current.cause) lines.push('Причина: ' + clipped(current.cause, 300));
@@ -159,6 +160,15 @@ function renderPlanNotice({ plan, verdict }) {
       { label: '❌ Отклонить', action: { type: 'callback', value: CALLBACK + ':no:' + id }, style: 'danger' },
     ] }] },
   };
+}
+
+/** A plan Claude approved itself: what is being done and why, without buttons. */
+function renderAutoApproval({ plan, verdict }) {
+  const current = plan.current ?? {};
+  return ['🧬 DNA: инцидент разобран', HEAD[verdict?.verdict] ?? (plan.kind === 'enforce' ? HEAD['rule-violated'] : HEAD.defect),
+    clipped(current.problem, 300), current.cause ? 'Причина: ' + clipped(current.cause, 300) : '', '',
+    '🟢 Claude проверил план и одобрил его сам: опасных шагов нет.', clipped(plan.review?.reason, 400),
+    '🚀 Выполняю, отчёт пришлю сюда. От вас ничего не нужно.'].filter((line, i) => i === 4 || line).join('\n');
 }
 
 /** Notice for a finished apply run. Plain Russian; commands and paths stay in actions.json. */
@@ -251,5 +261,5 @@ function renderRegistryResult({ op, id, result }) {
     .filter(Boolean).join('\n');
 }
 
-module.exports = { renderNotice, renderPlanNotice, renderActionNotice, renderMaintenanceNotice, renderRegistryResult,
+module.exports = { renderNotice, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult,
   CALLBACK };

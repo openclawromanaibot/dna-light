@@ -64,18 +64,21 @@ function buildPlanTask({ plan, workspace, agentId, docsDir }) {
     'OpenClaw docs: `' + docsDir + '`.',
     '',
     ...incidentBlock(plan, workspace, agentId),
-    ...(feedback.length ? ['', '## Earlier plans the owner rejected, with the owner\'s feedback',
+    ...(feedback.length ? ['', '## Earlier rejected plans, with the feedback',
       ...feedback.flatMap((item, index) => ['### Plan ' + (index + 1),
-        JSON.stringify({ plan: item.plan.plan, check: item.plan.check }), 'Owner feedback: ' + item.feedback])] : []),
+        JSON.stringify({ plan: item.plan.plan, check: item.plan.check }), (item.by === 'claude' ? 'Feedback of the independent reviewer (Claude): ' : 'Owner feedback: ') + item.feedback])] : []),
   ].join('\n');
 }
 
-function buildApplyTask({ plan, workspace, agentId, backupDir, docsDir, workDir }) {
+function buildApplyTask({ plan, workspace, agentId, backupDir, docsDir, workDir, by = 'owner' }) {
   const approved = plan.current;
   return [
     '# DNA remediation - phase: apply',
     '',
-    'Load the skill `' + SKILL + '` and follow its apply phase. The owner approved the plan below.',
+    'Load the skill `' + SKILL + '` and follow its apply phase. ' + (by === 'claude'
+      ? 'An independent reviewer (Claude) approved the plan below as safe; the owner has not seen it.' : 'The owner approved the plan below.'),
+    ...(by === 'claude' ? ['Stop and report `done: false` if a step turns out to delete data, overwrite it without a backup, change',
+      'credentials or access rights, send or submit anything to other people or sites, or be impossible to undo.'] : []),
     'Backup folder: `' + backupDir + '`. Work folder (clones go here): `' + workDir + '`.',
     'OpenClaw docs: `' + docsDir + '`.',
     '',
@@ -130,7 +133,7 @@ const parseReport = text => {
  *   approve -> apply (OpenCode --auto) -> report, recorded in guardrails.json
  *   reject  -> owner feedback -> plan again (at most 3 plans), or closed
  * @param {{storeDir:()=>string|null, runOpenCode:Function, agentId:string, now?:()=>number,
- *   review?:Function|null, homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number,planTimeoutMs?:number}}} options
+ *   review?:Function|null, decide?:boolean, homeDir?:string, docsDir?:string, opencode?:{command?:string,model?:string,timeoutMs?:number,planTimeoutMs?:number}}} options
  */
 function createActions(options) {
   const now = options.now ?? Date.now;
@@ -220,8 +223,8 @@ function createActions(options) {
     return { ok: parsed.ok, reason: parsed.ok ? null : parsed.reason, plan: final };
   };
 
-  /** Owner tapped Approve: apply the current plan. */
-  const approve = async id => {
+  /** The owner tapped Approve, or the reviewer found the plan safe: apply the current plan. */
+  const approve = async (id, by = 'owner') => {
     const file = storeFile();
     if (!file || !ID.test(id)) return { ok: false, reason: 'unknown-plan' };
     const record = read(file).plans.find(item => item.id === id);
@@ -229,10 +232,10 @@ function createActions(options) {
     if (record.status !== 'awaiting-owner') return { ok: false, reason: 'plan-' + record.status };
     if (!lock.take(id)) return { ok: false, reason: 'action-busy' };
     try {
-      update(file, id, { status: 'running', startedAt: new Date(now()).toISOString() });
+      update(file, id, { status: 'running', approvedBy: by, startedAt: new Date(now()).toISOString() });
       const backupDir = path.join(homeDir, '.openclaw', 'backups', 'dna-actions', id);
       const result = await run(file, record, 'apply', {
-        task: buildApplyTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, backupDir, docsDir,
+        task: buildApplyTask({ plan: record, workspace: workspaceOf(file), agentId: options.agentId, backupDir, docsDir, by,
           workDir: workDirOf(file, record, 'apply') }),
         config: applyConfig(workspaceOf(file)),
         timeoutMs: options.opencode?.timeoutMs ?? 30 * 60 * 1000,
@@ -264,7 +267,7 @@ function createActions(options) {
         instruction: plan.file ? { file: plan.file, quote: plan.quote } : null,
         fixedLive: plan.report.fixedLive, changes: plan.report.changes, pr: plan.report.pr,
         rollback: plan.report.rollbackSteps || plan.report.rollback, backupDir,
-        check: plan.current.check, summary: plan.report.summary,
+        check: plan.current.check, summary: plan.report.summary, approvedBy: plan.approvedBy,
         // Kept so a remedy that stopped working can be applied again without a new plan.
         incident: { kind: plan.kind, file: plan.file, quote: plan.quote, summary: plan.summary, cause: plan.cause,
           facts: plan.facts, action: plan.action },
@@ -290,6 +293,31 @@ function createActions(options) {
     }
     if (count) write(file, store);
     return count;
+  };
+
+  /**
+   * What the reviewer's answer allows without the owner. The last plan, and any plan after
+   * the owner has stepped in, go to the owner whatever the reviewer says.
+   * @returns {'approve'|'replan'|'owner'}
+   */
+  const decision = plan => {
+    const review = plan?.review;
+    if (!options.decide || plan?.status !== 'awaiting-owner' || !review) return 'owner';
+    if (plan.revisions.some(item => item.by !== 'claude')) return 'owner';
+    if (review.advice === 'approve' && review.risky === false) return 'approve';
+    if (review.advice === 'reject' && review.objections && plan.revisions.length < MAX_REVISIONS - 1) return 'replan';
+    return 'owner';
+  };
+
+  /** The reviewer rejected the plan: back to the planner with its objections. */
+  const decline = id => {
+    const file = storeFile();
+    if (!file || decision(get(id)) !== 'replan') return { ok: false, reason: 'not-declinable' };
+    const final = update(file, id, plan => ({
+      revisions: [...plan.revisions, { plan: plan.current, feedback: clip(plan.review.objections, 1000), by: 'claude' }],
+      current: null, review: null, status: 'planning',
+    }));
+    return { ok: true, plan: final };
   };
 
   /** Owner tapped Reject: wait for feedback. */
@@ -334,7 +362,7 @@ function createActions(options) {
     return file && ID.test(id) ? read(file).plans.find(item => item.id === id) ?? null : null;
   };
 
-  return { propose, plan, approve, reject, awaitingFeedback, feedback, get, sweep, lock };
+  return { propose, plan, decision, decline, approve, reject, awaitingFeedback, feedback, get, sweep, lock };
 }
 
 const defaultDocsDir = homeDir => path.join(homeDir, 'AppData', 'Roaming', 'npm', 'node_modules', 'openclaw', 'docs');

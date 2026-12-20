@@ -32,11 +32,16 @@ Investigates incidents the owner reports about the agent and moves each one to a
 5. **Remedy (from the first incident, automatic).** For `rule-violated` (kind `enforce`) and `defect` (kind `fix`), DNA Light runs OpenCode with the skill `dna-remediation` (`opencode-skills/dna-remediation/SKILL.md`, installed to `~/.config/opencode/skills/`).
    - **Plan phase** (read-only, like the investigator): research, root cause, the smallest durable remedy, a plan of at most 5 steps with check and rollback, written in plain Russian.
    - The owner gets one message: the verdict, the essence and the plan, with **✅ Одобрить** and **❌ Отклонить** buttons (Telegram callbacks `dnalight:ok|no:<id>`, claimed by the plugin's interactive handler, so the agent never sees them). Only the owner in a direct chat can decide.
-   - **Second opinion** (when `config.reviewer` is set). Before the owner sees a plan, Claude Code reviews it and the message shows its advice: 🟢 approve, 🔴 reject, 🟡 could not confirm, ⚪ not reviewed. It only advises; the owner still decides, and a failed review never blocks a plan.
+   - **Second opinion** (when `config.reviewer` is set). Before the owner sees a plan, Claude Code reviews it and the message shows its advice: 🟢 approve, 🔴 reject, 🟡 could not confirm, ⚪ not reviewed. A failed review never blocks a plan.
      - The planner can only read files, so it can guess a cause. The reviewer also gets what the running system reports, collected by the plugin with fixed read-only commands: processes with start times, listening ports, `openclaw hooks list`, `openclaw plugins list`, `gh pr view` for linked PRs.
      - Claude runs in restricted mode with `Read` and `Glob` only, confined to the agent workspace, `~/.openclaw` and `reviewer.dirs`. No shell, search, edits, web, MCP servers or user settings. Credential, session and browser-login files are denied by name.
      - An approval without a verified fact is shown as "could not confirm".
      - After a rejection the owner can answer «согласен» to pass the reviewer's objections to the planner.
+   - **Claude decides** (when `config.reviewer.decide` is `true`; otherwise it only advises):
+     - approved and not risky: the plan is applied without asking; the owner gets one message when it starts and one with the result;
+     - rejected: the objections go back to the planner, at most three plans in all;
+     - the owner is asked when the plan is risky, Claude is unsure or did not answer, the third plan is rejected, another change is running, or the owner already rejected a plan of this incident.
+     - Risky: deletes data or overwrites it without a backup, changes credentials or access, sends or submits something, spends money, weakens a safety check, changes DNA itself, or cannot be undone. Only an explicit "not risky" counts. The apply run is told to stop if it meets such a step.
    - **Reject**: DNA Light asks what is wrong and what to do next. The owner's next direct message (within 30 minutes) is claimed by `before_dispatch`, so the agent never sees it, and becomes feedback for a new plan. «отмена» closes the incident; after 3 rejected plans it closes itself.
    - **Approve**: the apply phase runs OpenCode with `--auto` on the host, one at a time, 30 minutes at most. It verifies the cause first, backs up every host file it changes to `~/.openclaw/backups/dna-actions/<id>/`, applies only the approved steps, checks both that the failure is gone and that normal work passes, and restores the backups if either check fails. Code in a git repository changes only through a new branch and a pull request, never merged.
    - Every applied remedy is listed in `state/dna-light/guardrails.json`: what it protects, the changes, the PR, the rollback, the approved plan and a review date a week later. Status: `active` (in effect), `pending` (for example its PR is not merged or deployed yet), `lost`, `removed`, `withdrawn`.
@@ -81,6 +86,7 @@ Optional `config.opencode`:
 - `timeoutMs`: apply phase timeout, default 30 minutes.
 
 Optional `config.reviewer` (absent: no review; `{}` turns it on with defaults):
+- `decide`: `true` lets Claude approve safe plans and reject wrong ones itself; default `false`, advice only.
 - `enabled`: `false` switches it off without removing the section.
 - `command`: the Claude Code binary; default `%APPDATA%\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`. It uses the Claude login of the gateway's Windows user and that subscription's limit; API keys in the gateway environment are not passed on.
 - `model`: Claude model; default is the CLI's own.
@@ -104,6 +110,7 @@ The script copies the workspace into a temporary directory and runs the full cyc
 - DNA Light does not need `dna-evolution-review`'s `ownerIncidentAdvisory`; switch it off so that one marker gets one answer. The host's owner-marker capture into its incident archive has no config switch and still runs. The shared 10-per-day budget costs 1 per investigation plus about 3 per implemented recurrence.
 - The investigator and the remedy runs use OpenCode's configured model unless `opencode.investigatorModel` or `opencode.model` is set. A weak model gives weak investigations. Files the investigator reads go to that model's provider; credential files are blocked by name, not by content.
 - Files the plan reviewer reads, and the process list, go to Anthropic. Credentials are blocked by file name, not by content, so keep `reviewer.dirs` narrow.
+- With `reviewer.decide`, whether a plan is risky is Claude's judgement, not a technical barrier: the apply phase runs with the same rights as after the owner's approval.
 - The host snapshot is taken when the investigation runs, not when the incident happened. Past events come from logs and state files.
 - A remedy run interrupted by a gateway restart stays `planning` or `running` in `state/dna-light/actions.json` until the daily check marks a stale `running` run `failed`.
 - The daily check sees what the fixed probes, the gateway log and the files show; a remedy whose effect is visible only by repeating the failure is judged from the log.

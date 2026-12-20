@@ -4,7 +4,7 @@ const { isIncidentMessage } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
-const { renderNotice, renderPlanNotice, renderActionNotice, renderMaintenanceNotice, renderRegistryResult } =
+const { renderNotice, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult } =
   require('./notice');
 const { createMaintenance } = require('./maintenance');
 const { runOpenCode } = require('./opencode');
@@ -91,7 +91,8 @@ function createOpenClawAdapter({
   // Opt-in: plans get Claude's advice only when the plugin config has a `reviewer` section.
   review = isRecord(api.pluginConfig?.reviewer) && api.pluginConfig.reviewer.enabled !== false
     ? createReviewer({ ...api.pluginConfig.reviewer, homeDir }) : null,
-  actions = createActions({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, review }),
+  actions = createActions({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, review,
+    decide: Boolean(review) && api.pluginConfig?.reviewer?.decide === true }),
   maintenance = createMaintenance({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, actions, pluginDir,
     probe }),
 }) {
@@ -175,6 +176,43 @@ function createOpenClawAdapter({
       'dna-light:plan:' + plan.id + ':' + plan.revisions.length, presentation);
   };
 
+  const logPlan = (id, planned) => api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id, ok: planned.ok,
+    status: planned.plan?.status ?? null, reason: planned.reason ?? null,
+    review: planned.plan?.review?.failure ?? planned.plan?.review?.advice ?? null, risky: planned.plan?.review?.risky ?? null }));
+
+  const applyPlan = async (generation, id, kind, by, run = actions.approve(id, by)) => {
+    const result = await run;
+    api.logger?.info?.('dna-light action run: ' + JSON.stringify({
+      id, kind, by, ok: result.ok, status: result.plan?.status ?? null, reason: result.reason ?? result.plan?.reason ?? null,
+    }));
+    await postNotice(generation, renderActionNotice({ id, ...result }), {
+      type: 'action-result', id, status: result.plan?.status ?? null,
+    }, 'dna-light:action:' + id);
+  };
+
+  /**
+   * Plan, then act on the review: a safe approved plan is applied, a rejected one is planned
+   * again, everything else goes to the owner with buttons. At most three plans.
+   */
+  const planAndSettle = async (generation, id, verdict) => {
+    for (;;) {
+      const planned = await actions.plan(id).catch(() => ({ ok: false, reason: 'plan-failed' }));
+      logPlan(id, planned);
+      if (!planned.ok || !planned.plan?.current) return { ok: false, reason: planned.reason ?? 'plan-failed' };
+      const next = actions.decision(planned.plan);
+      if (next === 'replan' && actions.decline(id).ok) continue;
+      // Another change is running: let the owner start this one later.
+      if (next === 'approve' && !actions.lock.busy()) {
+        // Started before the notice, so nothing can take the lock in between.
+        const run = actions.approve(id, 'claude');
+        await postNotice(generation, renderAutoApproval({ plan: planned.plan, verdict }), { type: 'remedy-auto-approved', id },
+          'dna-light:auto:' + id);
+        await applyPlan(generation, id, planned.plan.kind, 'claude', run);
+      } else await postPlan(generation, planned.plan, verdict);
+      return { ok: true };
+    }
+  };
+
   const planSession = plan => typeof plan?.sessionKey === 'string' && plan.sessionKey.startsWith('agent:' + agentId + ':')
     ? plan.sessionKey : 'agent:' + agentId + ':main';
 
@@ -239,16 +277,10 @@ function createOpenClawAdapter({
       messageId: source.messageId,
     }));
     if (result.stage === 'action-proposed') {
-      // Violations and defects go straight to a remedy plan for the owner's decision.
-      const planned = await actions.plan(result.action.id).catch(() => ({ ok: false, reason: 'plan-failed' }));
-      api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: result.action.id, ok: planned.ok,
-        status: planned.plan?.status ?? null, reason: planned.reason ?? null,
-        review: planned.plan?.review?.failure ?? planned.plan?.review?.advice ?? null }));
-      if (planned.ok && planned.plan?.current) {
-        await postPlan(generation, planned.plan, result.verdict);
-        return result;
-      }
-      result.planReason = planned.reason ?? 'plan-failed';
+      // Violations and defects go straight to a remedy plan, decided by the reviewer or the owner.
+      const settled = await planAndSettle(generation, result.action.id, result.verdict);
+      if (settled.ok) return result;
+      result.planReason = settled.reason;
     }
     await notifyOwner(generation, result, ref);
     return result;
@@ -347,14 +379,8 @@ function createOpenClawAdapter({
       return { handled: true };
     }
     await ctx.respond?.reply?.({ text: '🚀 Одобрено. Выполняю, отчёт пришлю сюда.' });
-    inBackground(actions.approve(id).then(async result => {
-      api.logger?.info?.('dna-light action run: ' + JSON.stringify({
-        id, kind: plan.kind, ok: result.ok, status: result.plan?.status ?? null, reason: result.reason ?? result.plan?.reason ?? null,
-      }));
-      await postNotice(generation, renderActionNotice({ id, ...result }), {
-        type: 'action-result', id, status: result.plan?.status ?? null,
-      }, 'dna-light:action:' + id);
-    }).catch(() => api.logger?.warn?.('dna-light action failed safely')));
+    inBackground(applyPlan(generation, id, plan.kind, 'owner')
+      .catch(() => api.logger?.warn?.('dna-light action failed safely')));
     return { handled: true };
   };
 
@@ -376,12 +402,8 @@ function createOpenClawAdapter({
     }
     inBackground((async () => {
       const generation = await captureGeneration(planSession(next.plan));
-      const planned = await actions.plan(waiting.id);
-      api.logger?.info?.('dna-light plan: ' + JSON.stringify({ id: waiting.id, ok: planned.ok,
-        status: planned.plan?.status ?? null, reason: planned.reason ?? null,
-        review: planned.plan?.review?.failure ?? planned.plan?.review?.advice ?? null }));
-      if (planned.ok && planned.plan?.current) await postPlan(generation, planned.plan);
-      else await postNotice(generation, '⚠️ DNA: новый план не получился — ' + (planned.reason ?? 'plan-failed') +
+      const settled = await planAndSettle(generation, waiting.id);
+      if (!settled.ok) await postNotice(generation, '⚠️ DNA: новый план не получился — ' + settled.reason +
         '. Ничего не менял.', { type: 'remedy-plan-failed', id: waiting.id }, 'dna-light:plan-failed:' + waiting.id);
     })().catch(() => api.logger?.warn?.('dna-light replan failed safely')));
     return { handled: true, text: '📝 Принял. Готовлю новый план, пришлю на одобрение.' };
