@@ -262,7 +262,7 @@ const planJson = (step = 'Добавить проверку в хук отпра
   cause: 'Правило есть, но его ничто не проверяет.', plan: [step], check: 'Отправить тестовый ответ.',
   rollback: 'Убрать хук из конфига.', details: 'message_sending hook' });
 
-const setupFlow = () => {
+const setupFlow = ({ reviews, plans: planned, decide = true } = {}) => {
   const { api, logs } = createApi();
   const { posts } = withNoticeApi(api);
   const fs = require('node:fs');
@@ -271,7 +271,8 @@ const setupFlow = () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dna-light-adp-'));
   fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'F2 Evidence. Distinguish observation, inference and unknown state.\n');
   const runs = [];
-  const plans = [planJson(), planJson('Запретить ответ без проверки в политике.')];
+  const plans = planned ?? [planJson(), planJson('Запретить ответ без проверки в политике.')];
+  if (reviews) api.pluginConfig = { reviewer: { decide } };
   const bridge = {
     workspaceRoot: () => workspace,
     beforeProviderCall: async () => true,
@@ -288,6 +289,7 @@ const setupFlow = () => {
       changes: [{ path: 'x', what: 'y' }], backups: [], rollback: 'Убрать хук.', verification: 'ok' }) };
   };
   const adapter = createOpenClawAdapter({ api, agentId: 'main', bridge, runAgent,
+    ...(reviews ? { review: async () => reviews.shift() } : {}),
     facts: async () => 'boot: 2026-12-15T12:40', homeDir: workspace });
   const button = (data, extra = {}) => {
     const replies = [];
@@ -420,4 +422,82 @@ test('«отмена» after a rejection closes the incident without changes', a
     assert.equal(runs.length, 2);
     assert.equal(posts.length, 1);
   } finally { cleanup(); }
+});
+
+const reviewed = (advice, extra = {}) => ({ ok: true, value: { advice, reason: 'Проверено.', risky: false, risk: '',
+  checked: ['fact'], objections: advice === 'reject' ? 'Wrong cause: check the lock.' : '', ...extra } });
+const runFlow = async flow => {
+  flow.adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  flow.adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
+  await flow.adapter.waitForBackground();
+};
+const phases = flow => flow.runs.map(run => run.title.split('-')[1]);
+
+test('decide: a safe approved plan is applied without the owner', async () => {
+  const flow = setupFlow({ reviews: [reviewed('approve')] });
+  try {
+    await runFlow(flow);
+    assert.deepEqual(phases(flow), ['investigate', 'plan', 'apply']);
+    assert.match(flow.runs[2].task, /\(Claude\) approved the plan below as safe; the owner has not seen it\.[\s\S]*Stop and report `done: false`/);
+    assert.equal(flow.posts.length, 2);
+    assert.match(flow.posts[0].notice.text, /🟢 Claude проверил план и одобрил его сам[\s\S]*🚀 Выполняю/);
+    assert.equal(flow.posts[0].notice.presentation, undefined);
+    assert.match(flow.posts[1].notice.text, /^✅ DNA: /);
+    assert.match(flow.logs.find(line => line.startsWith('dna-light action run')), /"by":"claude"/);
+  } finally { flow.cleanup(); }
+});
+
+test('decide: a rejected plan goes back to the planner with the objections, then is applied', async () => {
+  const flow = setupFlow({ reviews: [reviewed('reject'), reviewed('approve')] });
+  try {
+    await runFlow(flow);
+    assert.deepEqual(phases(flow), ['investigate', 'plan', 'plan', 'apply']);
+    assert.match(flow.runs[2].task, /Feedback of the independent reviewer \(Claude\): Wrong cause: check the lock\./);
+    assert.equal(flow.posts.length, 2);
+  } finally { flow.cleanup(); }
+});
+
+test('decide: risky, unsure, failed and three times rejected plans go to the owner, nothing is applied', async () => {
+  const cases = [
+    [[reviewed('approve', { risky: true, risk: 'Удаляет файлы.' })], 1],
+    [[reviewed('approve', { risky: undefined })], 1],
+    [[reviewed('unsure')], 1],
+    [[{ ok: false, reason: 'claude-failed' }], 1],
+    [[reviewed('reject', { objections: '' })], 1],
+    [[reviewed('reject'), reviewed('reject'), reviewed('reject')], 3],
+  ];
+  for (const [reviews, plans] of cases) {
+    const flow = setupFlow({ reviews, plans: [planJson('1'), planJson('2'), planJson('3')] });
+    try {
+      await runFlow(flow);
+      assert.equal(phases(flow).filter(phase => phase === 'plan').length, plans);
+      assert.ok(!phases(flow).includes('apply'));
+      assert.equal(flow.posts.length, 1);
+      assert.equal(flow.posts[0].notice.presentation.blocks[0].buttons.length, 2);
+      if (plans === 3) assert.match(flow.posts[0].notice.text, /с учётом замечаний Claude \(3 из 3\)/);
+    } finally { flow.cleanup(); }
+  }
+});
+
+test('decide: once the owner rejected a plan, the next one waits for the owner', async () => {
+  const flow = setupFlow({ reviews: [reviewed('unsure'), reviewed('approve')] });
+  try {
+    await runFlow(flow);
+    await flow.adapter.onButton(flow.button('dnalight:no:' + flow.posts[0].notice.data.id).ctx);
+    flow.adapter.onBeforeDispatch({ content: 'Сделай иначе.', channel: 'telegram', senderId: '123' }, { channelId: 'telegram', senderId: '123' });
+    await flow.adapter.waitForBackground();
+    assert.deepEqual(phases(flow), ['investigate', 'plan', 'plan']);
+    assert.match(flow.posts[1].notice.text, /с учётом вашего ответа \(2 из 3\)[\s\S]*🟢 Claude проверил: советую одобрить/);
+  } finally { flow.cleanup(); }
+});
+
+test('without decide an approval is only advice', async () => {
+  for (const decide of [false, 'true', null]) {
+    const other = setupFlow({ reviews: [reviewed('approve')], decide });
+    try {
+      await runFlow(other);
+      assert.deepEqual(phases(other), ['investigate', 'plan']);
+      assert.equal(other.posts[0].notice.presentation.blocks[0].buttons.length, 2);
+    } finally { other.cleanup(); }
+  }
 });

@@ -13,7 +13,7 @@ const { renderPlanNotice } = require('../src/notice');
 const current = { kind: 'fix', problem: 'Кнопка молчит.', cause: 'Старый ключ.', plan: ['Обновить страницу.'],
   check: 'Нажать.', rollback: 'Вернуть.', details: 'see https://github.com/o/r/pull/9' };
 const record = { id: 'abcd1234', kind: 'fix', file: '', quote: '', summary: 's', cause: 'c', facts: ['f1'], revisions: [] };
-const advice = { advice: 'reject', reason: 'Ключ не менялся.', risk: '', checked: ['token file is from October'],
+const advice = { advice: 'reject', reason: 'Ключ не менялся.', risky: false, risk: '', checked: ['token file is from October'],
   objections: 'The token never changed; restart the listener.' };
 
 const fakeClaude = ({ stdout = '', code = 0, hang = false, calls = [] }) => (command, args, options) => {
@@ -67,6 +67,10 @@ test('a broken reviewer is "not reviewed", never an approval', async () => withR
   assert.equal((await run(fakeClaude({ stdout: answer({ advice: 'yes' }) }))).reason, 'invalid-review');
   assert.equal((await run(fakeClaude({}), { live: async () => { throw new Error('x'); } })).reason, 'claude-failed');
   assert.equal(parseReview(JSON.stringify({ ...advice, advice: 'approve', checked: [] })).value.advice, 'unsure');
+  // Only an explicit "not risky" counts, and a named risk overrides it.
+  for (const odd of [{ risky: undefined }, { risky: 'false' }, { risky: true }, { risky: false, risk: 'Удаляет файлы.' }]) {
+    assert.equal(parseReview(JSON.stringify({ ...advice, ...odd })).value.risky, true);
+  }
 }));
 
 test('advice is stored with the plan; «согласен» hands the objections to the planner', async () => withRoot(async root => {

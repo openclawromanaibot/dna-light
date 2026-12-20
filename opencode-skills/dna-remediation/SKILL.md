@@ -82,7 +82,7 @@ Write Russian for a non-engineer: short sentences, everyday words, no jargon, no
 
 ## Phase: apply
 
-The owner approved the plan in the task. You can run commands.
+The plan in the task is approved; the task says by whom. You can run commands.
 
 1. **Verify the cause first on the live path** (see above). Write down what the running system
    reports. If the real cause differs from the plan, apply the plan only if it still removes
