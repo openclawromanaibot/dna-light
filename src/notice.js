@@ -52,6 +52,17 @@ const clipped = (value, limit) => {
   return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
 };
 
+const NOT_STARTED_TEXT = Object.freeze({
+  'marker-not-first': 'слово «инцидент» стоит не в начале строки. Если это инцидент, отправьте его ещё раз, ' +
+    'начав с «инцидент:». Если просто упоминание, ничего делать не нужно.',
+  'turn-not-finished': 'не дождался завершённого ответа агента на это сообщение. Если агент ещё закончит, ' +
+    'разбор начнётся сам. Если нет, отправьте инцидент ещё раз.',
+  'runtime-log-unavailable': 'в завершённом ответе агента нет данных для разбора. Отправьте инцидент ещё раз.',
+});
+
+/** Tell the owner that a message with the incident marker did not start an investigation. */
+const renderNotStarted = reason => '⚠️ DNA: разбор инцидента не начат — ' + (NOT_STARTED_TEXT[reason] ?? reasonText(reason));
+
 /** Verdict line plus the plain explanation for the owner. */
 const findings = verdict => {
   if (!verdict || typeof verdict !== 'object') return [];
@@ -261,5 +272,5 @@ function renderRegistryResult({ op, id, result }) {
     .filter(Boolean).join('\n');
 }
 
-module.exports = { renderNotice, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult,
+module.exports = { renderNotice, renderNotStarted, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult,
   CALLBACK };

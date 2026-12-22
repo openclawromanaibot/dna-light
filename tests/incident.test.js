@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isIncidentMessage, parseInstruction, redactSensitive } = require('../src/incident');
+const { isIncidentMessage, mentionsIncident, parseInstruction, redactSensitive } = require('../src/incident');
 
 const context = {
   targets: [{ slug: 'brief-communication', description: 'Reply style' }],
@@ -17,6 +17,22 @@ test('detects incident markers, including common misspellings', () => {
     'Ничего клонировать и сохранять не нужно, инцидент уже записан DNA.']) {
     assert.equal(isIncidentMessage(text), false, String(text));
   }
+});
+
+test('skips links before the marker, but not other words', () => {
+  for (const text of ['https://hh.ru/vacancy/139984186 - инцидент - вакансия попала в ручные',
+    'https://a.example/1 https://b.example/2, инцидент', 'HTTPS://A.example/1\nincident: x', '<www.example.com/x> инцидент']) {
+    assert.equal(isIncidentMessage(text), true, text);
+  }
+  for (const text of ['https://hh.ru/vacancy/1 - ещё один инцидент', 'https://example.com/incident', 'https://example.com/ incidental',
+    'смотри https://hh.ru/vacancy/1 инцидент']) {
+    assert.equal(isIncidentMessage(text), false, text);
+  }
+});
+
+test('finds a marker that does not open a line', () => {
+  for (const text of ['ещё один инцидент', 'the incident is recorded', 'инцидент']) assert.equal(mentionsIncident(text), true, text);
+  for (const text of ['incidental remark', 'ordinary message', '', null]) assert.equal(mentionsIncident(text), false, String(text));
 });
 
 test('accepts only granted skills and known recurrences', () => {

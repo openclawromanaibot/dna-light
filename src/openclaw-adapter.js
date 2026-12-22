@@ -1,10 +1,10 @@
 'use strict';
 
-const { isIncidentMessage } = require('./incident');
+const { isIncidentMessage, mentionsIncident } = require('./incident');
 const crypto = require('node:crypto');
 const { runIncident } = require('./runtime');
 const { createDnaLifecycleBridge } = require('./dna-lifecycle-bridge');
-const { renderNotice, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult } =
+const { renderNotice, renderNotStarted, renderPlanNotice, renderAutoApproval, renderActionNotice, renderMaintenanceNotice, renderRegistryResult } =
   require('./notice');
 const { createMaintenance } = require('./maintenance');
 const { runOpenCode } = require('./opencode');
@@ -46,6 +46,9 @@ const boundedTurnLog = (messages, markerIndex) => {
   return [...messages.slice(start, markerIndex), ...messages.slice(markerIndex + 1)]
     .map(message => JSON.stringify(message)).join('\n').trim();
 };
+
+const sourceRef = source =>
+  crypto.createHash('sha256').update(source.sessionKey + '\n' + source.messageId).digest('hex');
 
 const sourceFrom = (event, context, agentId) => {
   const source = {
@@ -95,6 +98,7 @@ function createOpenClawAdapter({
     decide: Boolean(review) && api.pluginConfig?.reviewer?.decide === true }),
   maintenance = createMaintenance({ agentId, now, homeDir, opencode, runOpenCode: runAgent, storeDir, actions, pluginDir,
     probe }),
+  setTimer = setTimeout,
 }) {
   const pending = new Map();
   const background = new Set();
@@ -115,18 +119,29 @@ function createOpenClawAdapter({
 
   const onMessageReceived = (event, context) => {
     const content = typeof event?.content === 'string' ? event.content : '';
-    if (!isIncidentMessage(content)) return;
+    const marked = isIncidentMessage(content);
+    if (!marked && (content.trimStart().startsWith('/') || !mentionsIncident(content))) return;
     const source = sourceFrom(event, context, agentId);
     if (!source || !ownerAllowed(api, source)) return;
 
     const key = source.sessionKey + '\n' + source.messageId;
     if (seen.has(key)) return;
+    // An answer to a rejected plan may mention the incident; it is feedback, not a report.
+    if (!marked && actions.awaitingFeedback()) return;
     remember(key);
+    if (!marked) {
+      reportNotStarted(source, 'marker-not-first');
+      return;
+    }
 
     prunePending();
+    const item = { content, source, receivedAt: now(), settled: false };
     const queue = pending.get(source.sessionKey) ?? [];
-    queue.push({ content, source, receivedAt: now() });
+    queue.push(item);
     pending.set(source.sessionKey, queue);
+    // The item stays pending: a turn that completes later still starts the investigation.
+    item.timer = setTimer(() => { if (!item.settled) reportNotStarted(source, 'turn-not-finished'); }, PENDING_TTL_MS);
+    item.timer?.unref?.();
   };
 
   const captureGeneration = async sessionKey => {
@@ -158,6 +173,14 @@ function createOpenClawAdapter({
       outcome = { status: 'failed', stage: 'post' };
     }
     api.logger?.info?.('dna-light incident notice: ' + JSON.stringify(outcome));
+  };
+
+  /** An incident that did not start must not look like one being investigated. */
+  const reportNotStarted = (source, reason) => {
+    api.logger?.info?.('dna-light incident not started: ' + JSON.stringify({ reason, messageId: source.messageId }));
+    inBackground(captureGeneration(source.sessionKey).then(generation =>
+      postNotice(generation, renderNotStarted(reason), { type: 'incident-not-started', reason },
+        'dna-light:not-started:' + reason + ':' + sourceRef(source))));
   };
 
   const notifyOwner = async (generation, result, ref) => {
@@ -224,7 +247,7 @@ function createOpenClawAdapter({
   const processIncident = async (item, runtimeLog) => {
     const { source, content } = item;
     const logRef = 'turn:' + source.sessionKey + ':' + source.messageId;
-    const ref = crypto.createHash('sha256').update(source.sessionKey + '\n' + source.messageId).digest('hex');
+    const ref = sourceRef(source);
     const ownerStillAllowed = () => {
       const currentSource = sourceFrom({ messageId: source.messageId }, source, agentId);
       return Boolean(currentSource && ownerAllowed(api, currentSource));
@@ -300,9 +323,14 @@ function createOpenClawAdapter({
       return;
     }
     const index = queue.findIndex(item => matchingUserMessageIndex(event.messages, item.content) >= 0);
-    if (index < 0) return;
+    if (index < 0) {
+      api.logger?.info?.('dna-light incident waiting: message not found in the completed turn');
+      return;
+    }
 
     const [item] = queue.splice(index, 1);
+    item.settled = true;
+    clearTimeout(item.timer);
     if (queue.length) pending.set(sessionKey, queue);
     else pending.delete(sessionKey);
 
@@ -310,6 +338,7 @@ function createOpenClawAdapter({
     const runtimeLog = boundedTurnLog(event.messages, turnIndex);
     if (!runtimeLog) {
       api.logger?.info?.('dna-light incident skipped: no runtime context in the completed turn');
+      reportNotStarted(item.source, 'runtime-log-unavailable');
       return;
     }
 
