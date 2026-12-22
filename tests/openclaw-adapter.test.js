@@ -501,3 +501,90 @@ test('without decide an approval is only advice', async () => {
     } finally { other.cleanup(); }
   }
 });
+
+test('an incident reported after a link starts the investigation', async () => {
+  const { api } = createApi();
+  const { posts } = withNoticeApi(api);
+  const runs = [];
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', analyze: recordingAnalyze(runs) });
+  const content = 'https://hh.ru/vacancy/139984186 - инцидент - попала в ручные отклики';
+  adapter.onMessageReceived({ content }, sourceContext);
+  adapter.onAgentEnd(turnFor(content), sourceContext);
+  await adapter.waitForBackground();
+  assert.equal(runs.length, 1);
+  assert.equal(posts.some(post => post.notice.type === 'incident-not-started'), false);
+});
+
+test('tells the owner once when the marker does not open a line, and starts nothing', async () => {
+  const { api, logs } = createApi();
+  const { posts } = withNoticeApi(api);
+  const runs = [];
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', analyze: recordingAnalyze(runs) });
+  const content = 'вот ещё один инцидент с вакансией';
+  adapter.onMessageReceived({ content }, sourceContext);
+  adapter.onMessageReceived({ content }, sourceContext);
+  adapter.onAgentEnd(turnFor(content), sourceContext);
+  await adapter.waitForBackground();
+  assert.equal(runs.length, 0);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].notice.type, 'incident-not-started');
+  assert.equal(posts[0].notice.data.reason, 'marker-not-first');
+  assert.match(posts[0].notice.text, /разбор инцидента не начат — слово «инцидент» стоит не в начале строки/);
+  assert.doesNotMatch(logs.join('\n') + posts[0].notice.text, /вакансией/);
+});
+
+test('stays silent about a mention from others, in a command or in plan feedback', async () => {
+  const { api } = createApi();
+  const { posts } = withNoticeApi(api);
+  const content = 'вот ещё один инцидент';
+  const adapter = createOpenClawAdapter({ api, agentId: 'main' });
+  adapter.onMessageReceived({ content }, { ...sourceContext, senderId: '999' });
+  adapter.onMessageReceived({ content }, { ...sourceContext, conversationId: 'telegram:group-1' });
+  adapter.onMessageReceived({ content: '/note про инцидент' }, sourceContext);
+  const waiting = createOpenClawAdapter({ api, agentId: 'main', actions: { awaitingFeedback: () => ({ id: 'a1' }) }, maintenance: {} });
+  waiting.onMessageReceived({ content }, sourceContext);
+  await Promise.all([adapter.waitForBackground(), waiting.waitForBackground()]);
+  assert.equal(posts.length, 0);
+});
+
+test('reports an incident whose turn never completed, and still accepts a late turn', async () => {
+  const { api } = createApi();
+  const { posts } = withNoticeApi(api);
+  const runs = [];
+  const timers = [];
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', analyze: recordingAnalyze(runs),
+    setTimer: (run, delay) => { timers.push({ run, delay }); } });
+  adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  assert.equal(timers[0].delay, 10 * 60 * 1000);
+  adapter.onAgentEnd({ success: true, messages: [{ role: 'user', content: 'something else' }] }, sourceContext);
+  timers[0].run();
+  await adapter.waitForBackground();
+  assert.deepEqual(posts.map(post => post.notice.data.reason), ['turn-not-finished']);
+
+  adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
+  await adapter.waitForBackground();
+  assert.equal(runs.length, 1);
+});
+
+test('a started incident is never reported as not started', async () => {
+  const { api } = createApi();
+  const { posts } = withNoticeApi(api);
+  const timers = [];
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', analyze: recordingAnalyze([]),
+    setTimer: run => { timers.push(run); } });
+  adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  adapter.onAgentEnd(turnFor(ownerMessage), sourceContext);
+  timers[0]();
+  await adapter.waitForBackground();
+  assert.equal(posts.some(post => post.notice.type === 'incident-not-started'), false);
+});
+
+test('reports a completed turn without context', async () => {
+  const { api } = createApi();
+  const { posts } = withNoticeApi(api);
+  const adapter = createOpenClawAdapter({ api, agentId: 'main', analyze: recordingAnalyze([]) });
+  adapter.onMessageReceived({ content: ownerMessage }, sourceContext);
+  adapter.onAgentEnd({ success: true, messages: [{ role: 'user', content: ownerMessage }] }, sourceContext);
+  await adapter.waitForBackground();
+  assert.deepEqual(posts.map(post => post.notice.data.reason), ['runtime-log-unavailable']);
+});

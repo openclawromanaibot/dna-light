@@ -35,14 +35,27 @@ const INCIDENT_MARKERS = new Set([
   'инсидент',
 ]);
 
+// Links pasted before the marker: "https://hh.ru/vacancy/1 - инцидент - ...".
+const LEADING_LINKS = /^(?:[^\p{L}\p{N}]*(?:https?:\/\/|www\.)\S+)+/u;
+
 /**
  * The marker must open a line ("инцидент", "инцидент: ..."), so a message that
  * merely mentions an incident ("the incident is already recorded") is not one.
+ * Links at the start of the line do not count as words.
  */
 const isIncidentMessage = value =>
   typeof value === 'string' &&
   value.toLocaleLowerCase().split(/\r?\n/)
-    .some(line => INCIDENT_MARKERS.has((line.match(/^[^\p{L}\p{N}]*([\p{L}\p{N}_]+)/u) || [])[1]));
+    .some(line => INCIDENT_MARKERS.has(
+      (line.replace(LEADING_LINKS, '').match(/^[^\p{L}\p{N}]*([\p{L}\p{N}_]+)/u) || [])[1]));
+
+/**
+ * The marker stands anywhere in the message. The host's incident archive records
+ * such a message, but DNA Light starts only from isIncidentMessage.
+ */
+const mentionsIncident = value =>
+  typeof value === 'string' &&
+  (value.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) || []).some(word => INCIDENT_MARKERS.has(word));
 
 const boundedText = (value, limit, fromEnd = false) => {
   if (typeof value !== 'string') return '';
@@ -107,6 +120,7 @@ const parseInstruction = (value, context) => {
 
 module.exports = {
   isIncidentMessage,
+  mentionsIncident,
   normalizeContext,
   parseInstruction,
   redactSensitive,
