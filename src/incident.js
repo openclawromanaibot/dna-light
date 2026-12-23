@@ -11,12 +11,30 @@ const FORBIDDEN_INSTRUCTION_PATTERNS = [
   /\b(?:modify|edit|write|delete|change)\b.{0,80}\b(?:L0|L1|source code|runtime configuration|permissions?)\b/i,
 ];
 
+// No word boundary in front: the name may end a longer one (SOME_API_KEY, botToken).
+const SECRET_NAME = '(?:password|passwd|secret|api[ _-]?key|access[ _-]?key|token|пароль|токен)';
+// Up to the value. On a later line a new `key: x` or `KEY=x` means that this name has no value.
+const GAP = String.raw`(?:[^\S\r\n]*|\s*(?![\w.-]+(?:\s*:\s|[^\S\r\n]*=[^\s=])))`;
+// First what stays readable: an earlier mask, values which say that no secret is set, and
+// another secret name, whose own value is masked next.
+// Then the secret: a quoted string (also escaped JSON) with what follows it, or a bare word.
+const SECRET_VALUE =
+  String.raw`(?!(?:\[REDACTED\]|true|false|null|undefined|none|missing|unset|""|''|\\"\\")[)\]}"']*(?:[\s,;]|$))` +
+  String.raw`(?![\w.-]{0,40}?` + SECRET_NAME + String.raw`\\?["']?\s*[:=])` +
+  String.raw`(?:(?:\\"[^"\n]*"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[^\s,;]*|[^\s,;]+)`;
+
 const SENSITIVE_PATTERNS = [
   /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
-  /\b(?:ghp_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+/gi,
+  /\b(?:gh[opsur]_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+/gi,
+  // Telegram bot token, also inside api.telegram.org/bot<token>/.
+  /\d{5,16}:A[\w-]{34,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  // Password in a URL; the e-mail rule finds it only before a host name with a top-level domain.
+  /(?<=:\/\/[^\s/:@]*:)[^\s/]+(?=@)/g,
   /\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|token)\s*[:=]\s*[^\s,;]+/gi,
+  new RegExp(SECRET_NAME + String.raw`\\?["']?\s*[:=]+>?(?![:=>])` + GAP + SECRET_VALUE, 'gi'),
+  new RegExp(String.raw`--[\w-]{0,40}?` + SECRET_NAME + String.raw`\s+(?!-)` + SECRET_VALUE, 'gi'),
 ];
 
 const redactSensitive = value =>
