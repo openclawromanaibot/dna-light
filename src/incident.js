@@ -13,9 +13,14 @@ const FORBIDDEN_INSTRUCTION_PATTERNS = [
 
 // No word boundary in front: the name may end a longer one (SOME_API_KEY, botToken).
 const SECRET_NAME = '(?:password|passwd|secret|api[ _-]?key|access[ _-]?key|token|пароль|токен)';
-// First what stays readable: an earlier mask, and values which say that no secret is set.
+// Up to the value. On a later line a new `key: x` or `KEY=x` means that this name has no value.
+const GAP = String.raw`(?:[^\S\r\n]*|\s*(?![\w.-]+(?:\s*:\s|[^\S\r\n]*=[^\s=])))`;
+// First what stays readable: an earlier mask, values which say that no secret is set, and
+// another secret name, whose own value is masked next.
 // Then the secret: a quoted string (also escaped JSON) with what follows it, or a bare word.
-const SECRET_VALUE = String.raw`(?!(?:\[REDACTED\]|true|false|null|undefined|""|'')[)\]}"']*(?:[\s,;]|$))` +
+const SECRET_VALUE =
+  String.raw`(?!(?:\[REDACTED\]|true|false|null|undefined|none|missing|unset|""|''|\\"\\")[)\]}"']*(?:[\s,;]|$))` +
+  String.raw`(?![\w.-]{0,40}?` + SECRET_NAME + String.raw`\\?["']?\s*[:=])` +
   String.raw`(?:(?:\\"[^"\n]*"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[^\s,;]*|[^\s,;]+)`;
 
 const SENSITIVE_PATTERNS = [
@@ -28,7 +33,7 @@ const SENSITIVE_PATTERNS = [
   /(?<=:\/\/[^\s/:@]*:)[^\s/]+(?=@)/g,
   /\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  new RegExp(SECRET_NAME + String.raw`\\?["']?\s*[:=]+>?(?![:=>])\s*` + SECRET_VALUE, 'gi'),
+  new RegExp(SECRET_NAME + String.raw`\\?["']?\s*[:=]+>?(?![:=>])` + GAP + SECRET_VALUE, 'gi'),
   new RegExp(String.raw`--[\w-]{0,40}?` + SECRET_NAME + String.raw`\s+(?!-)` + SECRET_VALUE, 'gi'),
 ];
 

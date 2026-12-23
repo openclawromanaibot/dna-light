@@ -69,6 +69,15 @@ test('redacts a value whose name has a prefix, quotes or a command-line flag', (
   }
 });
 
+test('does not take the next name for the value', () => {
+  for (const text of ['bot_token:\n  password: s3cr3tValue', 'bot_token:\r\n  password: s3cr3tValue',
+    'token:\npassword: s3cr3tValue', 'OPENAI_API_KEY=\npassword: s3cr3tValue', 'OPENAI_API_KEY =\nTOKEN = s3cr3tValue',
+    'Вот токен:\ntoken: s3cr3tValue', 'my api key: token: s3cr3tValue', 'token:\n  s3cr3tValue',
+    '"token":\n  "s3cr3tValue"', 'password:\n  user:s3cr3tValue', 'password:\n  s3cr3tValue==']) {
+    assert.equal(redactSensitive(text).includes('s3cr3tValue'), false, text + ' -> ' + redactSensitive(text));
+  }
+});
+
 test('redacts Telegram, AWS and GitHub tokens that stand without a name', () => {
   // Built from parts, so that secret scanners do not report this file.
   const telegram = '123456789:' + 'AA' + 'x'.repeat(33);
@@ -83,7 +92,8 @@ test('keeps text that only looks like a secret', () => {
   for (const text of ['totalTokens: 300', '"max_tokens": 4096', 'hasToken: true', 'token === null',
     '"apiKey": null', 'secret: undefined', '{"apiKey": ""}', 'sessionKey=agent:main', '--token-budget 5000',
     '--token --verbose', 'https://example.com:8080/a@b', 'ssh://git@host:22/repo', '2026-12-23T12:15:26.000Z',
-    'the token is wrong']) {
+    'the token is wrong', 'OPENAI_API_KEY=\nGATEWAY_PORT=18789', 'token:\nport: 18789', '{\\"apiKey\\":\\"\\"}',
+    'BOT_TOKEN: missing']) {
     assert.equal(redactSensitive(text), text);
   }
 });
