@@ -108,6 +108,58 @@ test('lost needs a second check to agree, and a check is told what the previous 
   }
 });
 
+test('an active remedy reported as pending needs the second check too', async () => {
+  let answers = [];
+  const { maintenance, runs, storeDir, items, cleanup } = setup({ items: [entry('aaaaaaaa')], answers: () => answers.shift() });
+  try {
+    answers = [{ state: 'pending', summary: 'Ещё не видно.' }, { state: 'fixed', summary: 'Работает.' }];
+    assert.deepEqual(await maintenance.daily(storeDir), []);
+    assert.equal(runs.length, 2);
+    assert.equal(items()[0].status, 'active');
+
+    answers = [{ state: 'lost', summary: 'Пропало.' }, { state: 'pending', summary: 'Не выкачено.' }];
+    assert.deepEqual((await maintenance.daily(storeDir)).map(event => event.type), ['lost'], 'both say it is not in effect');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a pending remedy still waiting is checked once and raises nothing', async () => {
+  const { maintenance, runs, storeDir, items, cleanup } = setup({ items: [entry('aaaaaaaa', { status: 'pending' })],
+    answers: () => ({ state: 'pending', summary: 'PR ждёт ревью.' }) });
+  try {
+    assert.deepEqual(await maintenance.daily(storeDir), []);
+    assert.equal(runs.length, 1);
+    assert.equal(items()[0].status, 'pending');
+  } finally {
+    cleanup();
+  }
+});
+
+test('an unusable check does not erase the last usable one', async () => {
+  let answers = [{ state: 'fixed', summary: 'Письма созданы.' }];
+  const { maintenance, runs, storeDir, items, cleanup } = setup({ items: [entry('aaaaaaaa')], answers: () => answers.shift() });
+  try {
+    await maintenance.daily(storeDir);
+    answers = [{ nope: 1 }, { state: 'fixed', summary: 'Работает.' }];
+    await maintenance.daily(storeDir);
+    assert.equal(items()[0].lastState, 'unknown');
+    await maintenance.daily(storeDir);
+    assert.match(runs[2].task, /## Previous check\n[^\n]*\*\*fixed\*\*\. Письма созданы\./);
+  } finally {
+    cleanup();
+  }
+});
+
+test('button results say what happened to the remedy, not to the fault', () => {
+  const item = entry('aaaaaaaa');
+  assert.equal(renderRegistryResult({ op: 'redo', id: 'aaaaaaaa', result: { ok: true, done: true, fixedLive: true, summary: 'Путь на месте.', item } }),
+    '✅ DNA: исправление снова действует.\n📖 Что было: Кнопка не записывала решение.\n🛠 Что сделали: Путь на месте.');
+  assert.equal(renderRegistryResult({ op: 'undo', id: 'aaaaaaaa', result: { ok: true, done: true, summary: '', item } }),
+    '↩️ DNA: исправление откачено.\n📖 Что было: Кнопка не записывала решение.');
+  assert.doesNotMatch(renderMaintenanceNotice({ type: 'fixed', item: { id: 'aaaaaaaa' }, summary: '' }).text, /Что было/);
+});
+
 test('a lost remedy that changed nothing offers no Return button', () => {
   const lost = renderMaintenanceNotice({ type: 'lost', item: entry('aaaaaaaa', { changes: [] }), summary: 'Письма нет.' });
   assert.deepEqual(lost.presentation.blocks[0].buttons.map(button => button.action.value), ['dnalight:drop:aaaaaaaa']);

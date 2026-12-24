@@ -56,10 +56,15 @@ const describe = item => [
 ].filter(Boolean);
 
 /** What the previous daily check saw, so a new one does not judge the same evidence again. */
-const lastCheckLines = item => (item.lastCheck && ['fixed', 'pending'].includes(item.lastState) ? [
-  '', '## Previous check',
-  item.lastCheck + ': **' + item.lastState + '**. ' + clip(item.lastNote, 300),
-] : []);
+const lastCheckLines = item => {
+  // An unusable check in between must not erase it. Entries written before lastKnown existed fall back.
+  const known = item.lastKnown ?? { state: item.lastState, at: item.lastCheck, note: item.lastNote };
+  return known.at && ['fixed', 'pending'].includes(known.state) ? [
+    '', '## Previous check', known.at + ': **' + known.state + '**. ' + clip(known.note, 300)] : [];
+};
+
+/** The answer says that the remedy is not in effect although it was. */
+const stopped = (verdict, item) => verdict?.state === 'lost' || (verdict?.state === 'pending' && item.status === 'active');
 
 const buildVerifyTask = ({ item, probe, logPath, docsDir, doubt = '' }) => [
   '# DNA remediation - phase: verify',
@@ -71,8 +76,8 @@ const buildVerifyTask = ({ item, probe, logPath, docsDir, doubt = '' }) => [
   ...describe(item),
   ...lastCheckLines(item),
   ...(doubt ? ['', '## Confirm before the owner is told',
-    'Another check just now answered `lost`: ' + clip(doubt, 300),
-    'Check that claim on your own. Answer `lost` only if you can prove it; otherwise give the state you see.'] : []),
+    'Another check just now said that this remedy is not in effect: ' + clip(doubt, 300),
+    'Check that claim on your own. If you cannot prove it, the answer is `fixed`.'] : []),
   '',
   '## What the running system reports now (collected just before this task)',
   probe,
@@ -170,13 +175,14 @@ function createMaintenance(options) {
       for (const item of checked) {
         let verdict = await verify(storeDir, item, live);
         // One model answer is not enough to alarm the owner: a second check must agree.
-        if (verdict?.state === 'lost') verdict = await verify(storeDir, item, live, verdict.summary || 'no reason given');
+        if (stopped(verdict, item)) verdict = await verify(storeDir, item, live, verdict.summary || 'no reason given');
         const at = new Date(now()).toISOString();
         if (!verdict) {
           updateItem(storeDir, item.id, { lastCheck: at, lastState: 'unknown' });
           continue;
         }
-        const patch = { lastCheck: at, lastState: verdict.state, lastNote: verdict.summary };
+        const patch = { lastCheck: at, lastState: verdict.state, lastNote: verdict.summary,
+          lastKnown: { state: verdict.state, at, note: verdict.summary } };
         let type = null;
         if (verdict.state === 'fixed' && item.status === 'pending') {
           Object.assign(patch, { status: 'active', fixedLive: true, reviewBy: reviewDate(now()), reviewAsked: null });
@@ -184,7 +190,7 @@ function createMaintenance(options) {
         } else if (verdict.state === 'dropped') {
           Object.assign(patch, { status: 'removed', removedAt: at });
           type = 'dropped';
-        } else if (verdict.state === 'lost' || (verdict.state === 'pending' && item.status === 'active')) {
+        } else if (stopped(verdict, item)) {
           Object.assign(patch, { status: 'lost' });
           type = 'lost';
         }

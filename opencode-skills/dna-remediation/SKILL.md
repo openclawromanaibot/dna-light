@@ -139,7 +139,8 @@ Decide one state:
 - `dropped`: its pull request was closed without merging.
 
 If the task shows a previous check, evidence it already covered cannot turn `fixed` into
-`lost`: you need something that happened after it. When you cannot prove `lost`, it is not.
+`lost`: you need something that happened after it. When you cannot prove `lost`, it is not. For a
+remedy whose registry status is `active`, `pending` also means that it stopped working.
 
 Output, as the last thing you write, one JSON object:
 
