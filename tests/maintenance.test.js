@@ -60,7 +60,9 @@ test('daily check: read-only verify per remedy, with what the live system report
     const events = await maintenance.daily(storeDir);
     assert.equal(sweeps.length, 1);
     assert.deepEqual(probes, [{ prs: ['https://github.com/o/r/pull/7'] }]);
-    assert.deepEqual(runs.map(run => run.title), ['dna-verify-aaaaaaaa', 'dna-verify-bbbbbbbb']);
+    assert.deepEqual(runs.map(run => run.title), ['dna-verify-aaaaaaaa', 'dna-verify-bbbbbbbb', 'dna-verify-bbbbbbbb']);
+    assert.notEqual(runs[1].workDir, runs[2].workDir, 'the first check keeps its evidence');
+    assert.match(runs[2].task, /Confirm before the owner is told[\s\S]*Хуки снова не загружены\./);
     for (const run of runs) {
       assert.equal(run.config.permission.shell, 'deny');
       assert.equal(run.config.permission.edit, 'deny');
@@ -77,12 +79,48 @@ test('daily check: read-only verify per remedy, with what the live system report
     assert.equal(c.status, 'withdrawn');
 
     const lost = renderMaintenanceNotice(events[1]);
-    assert.match(lost.text, /больше не действует/);
+    assert.equal(lost.text, ['⚠️ DNA: исправление перестало действовать, старый сбой мог вернуться.', '',
+      '📖 Что было (16 декабря): Кнопка не записывала решение.', '🛠 Что сделали: Путь к хукам возвращён.',
+      '👀 Что сейчас: Хуки снова не загружены.', '', '🔁 Вернуть — сделать то же исправление ещё раз.',
+      '🗑 Забыть — больше не проверять, в системе ничего не изменится.'].join('\n'));
     assert.deepEqual(lost.presentation.blocks[0].buttons.map(button => button.action.value),
       ['dnalight:redo:bbbbbbbb', 'dnalight:drop:bbbbbbbb']);
   } finally {
     cleanup();
   }
+});
+
+test('lost needs a second check to agree, and a check is told what the previous one saw', async () => {
+  const seen = { lastCheck: '2026-12-15T08:00:00.000Z', lastState: 'fixed', lastNote: 'Письма под вакансии.' };
+  let answers = [{ state: 'lost', summary: 'Было без письма.' }, { state: 'fixed', summary: 'Другая причина.' }];
+  const { maintenance, runs, storeDir, items, cleanup } = setup({ items: [entry('aaaaaaaa', seen)], answers: () => answers.shift() });
+  try {
+    assert.deepEqual(await maintenance.daily(storeDir), []);
+    assert.match(runs[0].task, /## Previous check\n2026-12-15T08:00:00\.000Z: \*\*fixed\*\*\. Письма под вакансии\./);
+    assert.doesNotMatch(runs[0].task, /Confirm before/);
+    assert.deepEqual([items()[0].status, items()[0].lastState, items()[0].lastNote], ['active', 'fixed', 'Другая причина.']);
+
+    answers = [{ state: 'lost', summary: 'Снова.' }, { nope: 1 }];
+    assert.deepEqual(await maintenance.daily(storeDir), [], 'no confirmation, no alarm');
+    assert.equal(items()[0].status, 'active');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a lost remedy that changed nothing offers no Return button', () => {
+  const lost = renderMaintenanceNotice({ type: 'lost', item: entry('aaaaaaaa', { changes: [] }), summary: 'Письма нет.' });
+  assert.deepEqual(lost.presentation.blocks[0].buttons.map(button => button.action.value), ['dnalight:drop:aaaaaaaa']);
+  assert.match(lost.text, /Повторить нечего/);
+  assert.doesNotMatch(lost.text, /Вернуть|aaaaaaaa/);
+});
+
+test('the backstory keeps whole sentences and stays short', () => {
+  const long = 'Первое предложение. ' + 'Очень длинное второе предложение '.repeat(10) + '.';
+  const { text } = renderMaintenanceNotice({ type: 'fixed', item: entry('aaaaaaaa', { problem: long, summary: 'я'.repeat(400) }), summary: long });
+  assert.match(text, /Что было \(16 декабря\): Первое предложение\.\n/);
+  assert.match(text, /Что сделали: я{179}…\n/);
+  assert.match(text, /Что сейчас: Первое предложение\.\n/);
 });
 
 test('a closed pull request drops the remedy; an unparseable check changes nothing', async () => {
@@ -95,7 +133,7 @@ test('a closed pull request drops the remedy; an unparseable check changes nothi
     assert.equal(items()[0].status, 'removed');
     assert.equal(items()[1].status, 'active');
     assert.equal(items()[1].lastState, 'unknown');
-    assert.match(renderMaintenanceNotice(events[0]).text, /PR по исправлению aaaaaaaa закрыт без слияния/);
+    assert.match(renderMaintenanceNotice(events[0]).text, /исправление отменено, его PR закрыли без слияния[\s\S]*Кнопка не записывала решение/);
   } finally {
     cleanup();
   }
@@ -114,7 +152,7 @@ test('a week after it took effect the owner is asked once: keep or undo', async 
     assert.deepEqual((await maintenance.daily(storeDir)).filter(event => event.type === 'review'), []);
 
     const active = renderMaintenanceNotice(reviews[0]);
-    assert.match(active.text, /Оставить насовсем или откатить/);
+    assert.match(active.text, /работает уже неделю\. Оставить\?[\s\S]*Что было \(16 декабря\)[\s\S]*Откатить — вернуть как было/);
     assert.deepEqual(active.presentation.blocks[0].buttons.map(button => button.action.value),
       ['dnalight:keep:aaaaaaaa', 'dnalight:undo:aaaaaaaa']);
     assert.match(renderMaintenanceNotice(reviews[1]).text, /неделю ждёт/);

@@ -55,7 +55,13 @@ const describe = item => [
   item.backupDir ? 'Backups: `' + item.backupDir + '`' : '',
 ].filter(Boolean);
 
-const buildVerifyTask = ({ item, probe, logPath, docsDir }) => [
+/** What the previous daily check saw, so a new one does not judge the same evidence again. */
+const lastCheckLines = item => (item.lastCheck && ['fixed', 'pending'].includes(item.lastState) ? [
+  '', '## Previous check',
+  item.lastCheck + ': **' + item.lastState + '**. ' + clip(item.lastNote, 300),
+] : []);
+
+const buildVerifyTask = ({ item, probe, logPath, docsDir, doubt = '' }) => [
   '# DNA remediation - phase: verify',
   '',
   'Load the skill `' + SKILL + '` and follow its verify phase. You can only read files.',
@@ -63,6 +69,10 @@ const buildVerifyTask = ({ item, probe, logPath, docsDir }) => [
   '',
   '## Remedy',
   ...describe(item),
+  ...lastCheckLines(item),
+  ...(doubt ? ['', '## Confirm before the owner is told',
+    'Another check just now answered `lost`: ' + clip(doubt, 300),
+    'Check that claim on your own. Answer `lost` only if you can prove it; otherwise give the state you see.'] : []),
   '',
   '## What the running system reports now (collected just before this task)',
   probe,
@@ -131,14 +141,24 @@ function createMaintenance(options) {
   const { lock } = options.actions;
 
   const workspaceOf = storeDir => path.resolve(storeDir, '..', '..');
-  const run = (storeDir, item, phase, input) => options.runOpenCode({
+  const run = (storeDir, item, phase, { again = false, ...input }) => options.runOpenCode({
     ...input,
     cwd: phase === 'verify' ? workspaceOf(storeDir) : homeDir,
-    workDir: path.join(storeDir, 'opencode', phase + '-' + item.id + '-' + localDate(new Date(now()))),
+    workDir: path.join(storeDir, 'opencode', phase + '-' + item.id + '-' + localDate(new Date(now())) + (again ? '-again' : '')),
     title: 'dna-' + phase + '-' + item.id,
     model: options.opencode?.model,
     command: options.opencode?.command,
   });
+
+  /** One read-only check of a remedy; null when it gave no usable answer. */
+  const verify = async (storeDir, item, live, doubt) => {
+    const result = await run(storeDir, item, 'verify', {
+      again: Boolean(doubt),
+      task: buildVerifyTask({ item, probe: live, logPath: gatewayLogPath(homeDir), docsDir, doubt }),
+      config: planConfig(), timeoutMs: options.opencode?.planTimeoutMs ?? 15 * 60 * 1000,
+    }).catch(() => ({ ok: false }));
+    return result.ok ? parseVerify(result.text) : null;
+  };
 
   const daily = async storeDir => {
     options.actions.sweep();
@@ -148,11 +168,9 @@ function createMaintenance(options) {
     if (checked.length) {
       const live = await probe({ prs: checked.map(item => item.pr).filter(Boolean) });
       for (const item of checked) {
-        const result = await run(storeDir, item, 'verify', {
-          task: buildVerifyTask({ item, probe: live, logPath: gatewayLogPath(homeDir), docsDir }),
-          config: planConfig(), timeoutMs: options.opencode?.planTimeoutMs ?? 15 * 60 * 1000,
-        }).catch(() => ({ ok: false }));
-        const verdict = result.ok ? parseVerify(result.text) : null;
+        let verdict = await verify(storeDir, item, live);
+        // One model answer is not enough to alarm the owner: a second check must agree.
+        if (verdict?.state === 'lost') verdict = await verify(storeDir, item, live, verdict.summary || 'no reason given');
         const at = new Date(now()).toISOString();
         if (!verdict) {
           updateItem(storeDir, item.id, { lastCheck: at, lastState: 'unknown' });

@@ -182,20 +182,47 @@ function renderAutoApproval({ plan, verdict }) {
     '🚀 Выполняю, отчёт пришлю сюда. От вас ничего не нужно.'].filter((line, i) => i === 4 || line).join('\n');
 }
 
+const dayMonth = iso => {
+  const date = new Date(iso ?? '');
+  return Number.isNaN(date.getTime()) ? '' : ' (' + date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) + ')';
+};
+
+/** Whole sentences that fit the limit; a single longer sentence is cut. */
+const brief = (value, limit) => {
+  const text = oneLine(value);
+  if (text.length <= limit) return text;
+  const end = Math.max(...['. ', '! ', '? '].map(mark => text.lastIndexOf(mark, limit - 1)));
+  return end > 0 ? text.slice(0, end + 1) : clipped(text, limit);
+};
+
+/** The backstory of a remedy: what was wrong, what was done, what is seen now. */
+const story = (item, now) => {
+  const note = brief(now, 220);
+  const done = brief(item.summary, 180);
+  return ['', '📖 Что было' + dayMonth(item.at) + ': ' + brief(item.problem, 180),
+    done ? '🛠 Что сделали: ' + done : '', note ? '👀 Что сейчас: ' + note : ''].filter((line, i) => i === 0 || line);
+};
+
+/** A remedy named by its problem: the owner does not know ids. */
+const subject = item => (item?.problem ? '«' + clipped(item.problem, 90) + '»' : 'запись ' + safeId(item?.id));
+
 /** Notice for a finished apply run. Plain Russian; commands and paths stay in actions.json. */
 function renderActionNotice({ id, plan, reason }) {
-  const what = plan?.kind === 'enforce' ? 'Ограничение ' : 'Исправление ';
-  if (!plan) return '⚠️ DNA: ' + what.toLowerCase() + id + ' не запущено — ' + reasonText(reason) + '.';
+  const what = plan?.kind === 'enforce' ? 'ограничение' : 'исправление';
+  if (!plan) return '⚠️ DNA: исправление ' + safeId(id) + ' не запущено — ' + reasonText(reason) + '.';
   const report = plan.report;
+  const problem = clipped(plan.current?.problem, 250);
+  const was = problem ? '📖 Что было: ' + problem : '';
   if (plan.status === 'failed' || !report) {
-    return '⚠️ DNA: ' + what.toLowerCase() + id + ' не выполнено — ' + reasonText(plan.reason) + '. Изменения откатываются из копий.';
+    return ['⚠️ DNA: ' + what + ' не выполнено — ' + reasonText(plan.reason) + '. Изменения откатываются из копий.', was]
+      .filter(Boolean).join('\n');
   }
-  const head = !report.done ? '⚠️ DNA: ' + what + id + ' не выполнено.'
-    : report.fixedLive ? '✅ DNA: ' + what + id + ' готово, сбой устранён.'
-      : '⏳ DNA: ' + what + id + ' подготовлено, но сбой ещё не устранён.';
+  const head = !report.done ? '⚠️ DNA: ' + what + ' не выполнено.'
+    : report.fixedLive ? '✅ DNA: ' + what + ' готово, сбой устранён.'
+      : '⏳ DNA: ' + what + ' подготовлено, но сбой ещё не устранён.';
   return [
-    head,
-    clipped(report.summary, 400),
+    head, was,
+    report.summary ? '🛠 Что сделали: ' + clipped(report.summary, 400) : '',
     report.pr ? '🔗 PR открыт, ждёт ревью: ' + report.pr : '',
     report.done && report.rollback ? '↩️ Откат: ' + clipped(report.rollback, 300) : '',
   ].filter(Boolean).join('\n');
@@ -214,29 +241,40 @@ const megabytes = bytes => (bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1
 function renderMaintenanceNotice(event) {
   const item = event.item ?? {};
   const id = safeId(item.id);
-  const what = item.kind === 'enforce' ? 'Ограничение ' : 'Исправление ';
-  const problem = clipped(item.problem, 300);
+  const what = item.kind === 'enforce' ? 'ограничение' : 'исправление';
+  const out = (...lines) => lines.flat().join('\n');
   switch (event.type) {
     case 'fixed':
-      return { text: ['✅ DNA: ' + what + id + ' заработало на живой системе.', problem, clipped(event.summary, 300),
-        '🗓 Через неделю спрошу, оставить ли его.'].filter(Boolean).join('\n') };
-    case 'lost':
+      return { text: out('✅ DNA: ' + what + ' заработало.', story(item, event.summary), '',
+        'От вас ничего не нужно. Через неделю спрошу, оставить ли его.') };
+    case 'lost': {
+      const forget = ['🗑 Забыть', 'drop', id, 'danger'];
+      const forgetText = '🗑 Забыть — больше не проверять, в системе ничего не изменится.';
+      const head = ['⚠️ DNA: ' + what + ' перестало действовать, старый сбой мог вернуться.', story(item, event.summary), ''];
+      // Without a recorded change there is nothing to put back: the button would do nothing.
+      if (!item.changes?.length && !item.pr) {
+        return {
+          text: out(...head, 'Повторить нечего: в прошлый раз в системе ничего не меняли.',
+            'Если сбой мешает, опишите его сообщением, которое начинается с «инцидент:».', forgetText),
+          presentation: buttons(forget),
+        };
+      }
       return {
-        text: ['⚠️ DNA: ' + what + id + ' больше не действует.', problem, clipped(event.summary, 300),
-          'Вернуть его по уже одобренному плану?'].filter(Boolean).join('\n'),
-        presentation: buttons(['🔁 Вернуть', 'redo', id, 'success'], ['🗑 Забыть', 'drop', id, 'danger']),
+        text: out(...head, '🔁 Вернуть — сделать то же исправление ещё раз.', forgetText),
+        presentation: buttons(['🔁 Вернуть', 'redo', id, 'success'], forget),
       };
+    }
     case 'dropped':
-      return { text: ['🗑 DNA: PR по ' + (item.kind === 'enforce' ? 'ограничению ' : 'исправлению ') + id + ' закрыт без слияния — снимаю с учёта.',
-        clipped(event.summary, 300)].filter(Boolean).join('\n') };
+      return { text: out('🗑 DNA: ' + what + ' отменено, его PR закрыли без слияния. Больше не слежу.',
+        story(item, event.summary)) };
     case 'review':
       return item.status === 'pending' ? {
-        text: ['🗓 DNA: ' + what + id + ' неделю ждёт и ещё не действует.', problem, clipped(item.lastNote, 300),
-          'Подождать ещё неделю или отменить?'].filter(Boolean).join('\n'),
+        text: out('🗓 DNA: ' + what + ' неделю ждёт и ещё не действует.', story(item, item.lastNote), '',
+          '⏳ Ждать — спрошу снова через неделю.', '🗑 Отменить — убрать то, что уже подготовлено.'),
         presentation: buttons(['⏳ Ждать', 'keep', id, 'primary'], ['🗑 Отменить', 'undo', id, 'danger']),
       } : {
-        text: ['🗓 DNA: неделя, как работает ' + what.toLowerCase() + id + '.', problem,
-          'Оставить насовсем или откатить?'].filter(Boolean).join('\n'),
+        text: out('🗓 DNA: ' + what + ' работает уже неделю. Оставить?', story(item, item.lastNote), '',
+          '✅ Оставить — насовсем.', '↩️ Откатить — вернуть как было до него.'),
         presentation: buttons(['✅ Оставить', 'keep', id, 'success'], ['↩️ Откатить', 'undo', id, 'danger']),
       };
     case 'cleanup':
@@ -249,25 +287,25 @@ function renderMaintenanceNotice(event) {
 
 /** Reply to Keep / Undo / Redo / Forget on a registry entry. */
 function renderRegistryResult({ op, id, result }) {
-  const ref = safeId(id);
+  const ref = result.item ? subject(result.item) : safeId(id);
   if (!result.ok) {
     if (result.reason === 'action-busy') return '⏳ DNA: сейчас идёт другое изменение — нажмите позже.';
     if (result.item === null || result.item === undefined) return 'ℹ️ DNA: запись ' + ref + ' не найдена.';
     if ((op === 'undo' || op === 'redo') && result.reason !== 'not-waiting') {
-      return '⚠️ DNA: ' + (op === 'undo' ? 'откат ' : 'повтор ') + ref + ' не выполнен — ' + reasonText(result.reason) +
+      return '⚠️ DNA: ' + (op === 'undo' ? 'откат' : 'повтор') + ' не выполнен: ' + ref + ' — ' + reasonText(result.reason) +
         '. Ничего не менял.';
     }
-    return 'ℹ️ DNA: запись ' + ref + ' уже не ждёт решения.';
+    return 'ℹ️ DNA: ' + ref + ' уже не ждёт решения.';
   }
   if (op === 'keep') return result.item?.status === 'active' ? '✅ Оставлено насовсем. Ежедневная проверка продолжится.'
     : '⏳ Жду ещё неделю.';
   if (op === 'drop') return '🗑 Снято с учёта. Ничего не менял.';
   if (op === 'undo') {
-    return (result.done ? '↩️ DNA: ' + ref + ' откачено.' : '⚠️ DNA: откат ' + ref + ' не завершён.') +
+    return (result.done ? '↩️ DNA: откачено: ' + ref + '.' : '⚠️ DNA: откат не завершён: ' + ref + '.') +
       (result.summary ? '\n' + clipped(result.summary, 400) : '');
   }
-  const head = !result.done ? '⚠️ DNA: повтор ' + ref + ' не выполнен.'
-    : result.fixedLive ? '✅ DNA: ' + ref + ' снова действует.' : '⏳ DNA: ' + ref + ' подготовлено, но ещё не действует.';
+  const head = !result.done ? '⚠️ DNA: повтор не выполнен: ' + ref + '.'
+    : result.fixedLive ? '✅ DNA: снова действует: ' + ref + '.' : '⏳ DNA: подготовлено, но ещё не действует: ' + ref + '.';
   return [head, clipped(result.summary, 400), result.pr ? '🔗 PR открыт, ждёт ревью: ' + result.pr : '']
     .filter(Boolean).join('\n');
 }
