@@ -371,7 +371,7 @@ test('reject asks for feedback, the next owner message is claimed and re-planned
     assert.match(apply.task, /phase: apply/);
     assert.match(apply.task, /Запретить ответ без проверки в политике/);
     assert.equal(apply.config.permission.edit['*dna-light*'], 'deny');
-    assert.match(posts.at(-1).notice.text, /^✅ DNA: Ограничение [a-f0-9]{8} готово, сбой устранён\.\nХук добавлен, проверка прошла\./);
+    assert.match(posts.at(-1).notice.text, /^✅ DNA: ограничение готово, сбой устранён\.\n📖 Что было: [^\n]+\n🛠 Что сделали: Хук добавлен, проверка прошла\./);
 
     const registry = JSON.parse(require('node:fs').readFileSync(
       require('node:path').join(workspace, 'state', 'dna-light', 'guardrails.json'), 'utf8'));
@@ -395,7 +395,7 @@ test('reject asks for feedback, the next owner message is claimed and re-planned
     if (new Date().getHours() >= 10) {
       assert.match(runs[0].task, /phase: verify/);
       const review = posts.at(-1);
-      assert.match(review.notice.text, /Оставить насовсем или откатить/);
+      assert.match(review.notice.text, /работает уже неделю\. Оставить\?/);
       assert.deepEqual(review.notice.presentation.blocks[0].buttons.map(item => item.action.value),
         ['dnalight:keep:' + id, 'dnalight:undo:' + id]);
     }

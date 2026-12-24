@@ -109,7 +109,7 @@ Output for the apply phase, as the last thing you write, one JSON object:
 {
   "done": true,
   "fixed_live": true,
-  "summary": "Russian, for the owner: what you found and did, 1-3 plain sentences",
+  "summary": "Russian, for the owner: 1-3 plain sentences, the first one says what you changed (or that nothing was changed)",
   "rollback": "Russian, for the owner: how to undo it, one plain sentence, no commands or paths",
   "rollback_steps": "English: exact commands and paths to undo it",
   "changes": [{"path": "...", "what": "..."}],
@@ -134,13 +134,18 @@ Decide one state:
 - `pending`: not in effect yet, for a known reason that is still in progress (for example
   its pull request is open, or merged but not deployed).
 - `lost`: it was in effect, or should be by now, and is not (a config overwritten, a hook
-  no longer loaded, a merged change missing from the running build), or the failure is back.
+  no longer loaded, a merged change missing from the running build), or the same failure is
+  back for the same cause. A similar symptom with another cause is not `lost`.
 - `dropped`: its pull request was closed without merging.
+
+If the task shows a previous check, evidence it already covered cannot turn `fixed` into
+`lost`: you need something that happened after it. When you cannot prove `lost`, it is not. For a
+remedy whose registry status is `active`, `pending` also means that it stopped working.
 
 Output, as the last thing you write, one JSON object:
 
 ```json
-{"state": "fixed", "summary": "Russian, for the owner: what you saw, one plain sentence, no paths"}
+{"state": "fixed", "summary": "Russian, for the owner: what you saw and when, one or two plain sentences; name the case by its company and title, not by an id; no paths, no jargon"}
 ```
 
 ## Phase: rollback
