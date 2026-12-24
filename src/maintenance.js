@@ -77,7 +77,8 @@ const buildVerifyTask = ({ item, probe, logPath, docsDir, doubt = '' }) => [
   ...lastCheckLines(item),
   ...(doubt ? ['', '## Confirm before the owner is told',
     'Another check just now said that this remedy is not in effect: ' + clip(doubt, 300),
-    'Check that claim on your own. If you cannot prove it, the answer is `fixed`.'] : []),
+    'Check that claim on your own. If you cannot prove it, the answer is `' +
+      (item.status === 'active' ? 'fixed' : 'pending') + '`, the state it had.'] : []),
   '',
   '## What the running system reports now (collected just before this task)',
   probe,
@@ -351,7 +352,7 @@ function createMaintenance(options) {
       const updated = updateItem(storeDir, id, value.done ? {
         status: value.fixedLive ? 'active' : 'pending', fixedLive: value.fixedLive, summary: value.summary,
         changes: value.changes, pr: value.pr || item.pr, rollback: value.rollbackSteps || value.rollback || item.rollback,
-        reviewBy: reviewDate(now()), reviewAsked: null, redoneAt: new Date(now()).toISOString(),
+        reviewBy: reviewDate(now()), reviewAsked: null, lastKnown: null, lastState: null, redoneAt: new Date(now()).toISOString(),
       } : { lastNote: value.summary });
       return { ok: true, done: value.done, fixedLive: value.fixedLive, summary: value.summary, pr: value.pr, item: updated };
     } finally {

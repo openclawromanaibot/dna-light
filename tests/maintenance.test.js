@@ -116,9 +116,22 @@ test('an active remedy reported as pending needs the second check too', async ()
     assert.deepEqual(await maintenance.daily(storeDir), []);
     assert.equal(runs.length, 2);
     assert.equal(items()[0].status, 'active');
+    assert.match(runs[1].task, /cannot prove it, the answer is `fixed`/);
 
     answers = [{ state: 'lost', summary: 'Пропало.' }, { state: 'pending', summary: 'Не выкачено.' }];
     assert.deepEqual((await maintenance.daily(storeDir)).map(event => event.type), ['lost'], 'both say it is not in effect');
+  } finally {
+    cleanup();
+  }
+});
+
+test('an unproven alarm leaves a pending remedy pending, it never reports success', async () => {
+  const answers = [{ state: 'lost', summary: 'Не видно.' }, { state: 'pending', summary: 'PR ждёт ревью.' }];
+  const { maintenance, runs, storeDir, items, cleanup } = setup({ items: [entry('aaaaaaaa', { status: 'pending' })], answers: () => answers.shift() });
+  try {
+    assert.deepEqual(await maintenance.daily(storeDir), []);
+    assert.match(runs[1].task, /cannot prove it, the answer is `pending`/);
+    assert.equal(items()[0].status, 'pending');
   } finally {
     cleanup();
   }
@@ -219,7 +232,7 @@ test('a week after it took effect the owner is asked once: keep or undo', async 
 });
 
 test('undo runs the rollback phase under the shared lock; redo reapplies the approved plan', async () => {
-  const { maintenance, runs, lock, items, cleanup } = setup({ items: [entry('aaaaaaaa'), entry('bbbbbbbb', { status: 'lost' })],
+  const { maintenance, runs, lock, items, cleanup } = setup({ items: [entry('aaaaaaaa'), entry('bbbbbbbb', { status: 'lost', lastKnown: { state: 'pending', at: 'x', note: '' } })],
     answers: input => input.title.startsWith('dna-rollback-') ? { done: true, summary: 'Конфиг возвращён.' }
       : { done: true, fixed_live: true, summary: 'Путь снова на месте.', rollback_steps: 'restore', changes: [] } });
   try {
@@ -242,6 +255,7 @@ test('undo runs the rollback phase under the shared lock; redo reapplies the app
     assert.match(runs[1].task, /phase: apply/);
     assert.match(runs[1].task, /"plan":\["step"\]/);
     assert.equal(items()[1].status, 'active');
+    assert.equal(items()[1].lastKnown, null, 'a check from before the redo no longer counts');
     assert.equal(items()[1].reviewBy, '2026-12-23');
     assert.match(renderRegistryResult({ op: 'redo', id: 'bbbbbbbb', result: redone }), /снова действует/);
 
